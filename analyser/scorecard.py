@@ -34,6 +34,7 @@ class Result:
     price_detail: str = ""
     own: str = "No call"
     watch: str = "No call"
+    held_back: str = ""
     areas: list = field(default_factory=list)
     notes: list = field(default_factory=list)
 
@@ -283,6 +284,12 @@ def rate(company, today, industry=None, sector=None, bank=None):
         result.own = result.watch = "No call"
         result.notes.append(f"data\\banks.csv has the quarter to {bank.quarter_end:%d %b %Y}; "
                             f"it needs the quarter to {due:%d %b %Y} or later.")
-    result.notes.append("Not checked yet, so look these up before acting: "
-                        "auditor or board resignations, investigations, pledged shares.")
     return result
+
+
+def hold_back(result, check):
+    """Lower a "Buy" if `check` (a redflags.Check) found red flags or couldn't be completed."""
+    if result.watch == "Buy" and (check.flags or check.unchecked):
+        reason = "of the red flags below" if check.flags else "the red-flag checks below aren't complete"
+        result.held_back = f"Lowered because {reason}. On fundamentals and price alone: {result.own} / {result.watch}."
+        result.own, result.watch = "Hold, don't add", "Wait"

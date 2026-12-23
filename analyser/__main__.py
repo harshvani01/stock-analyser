@@ -5,21 +5,51 @@ import zipfile
 from datetime import date
 from pathlib import Path
 
-from . import market, scorecard
+from . import market, redflags, scorecard
 from .banks import read_banks
 from .screener import parse_export
 
 DEFAULT_DATA = Path(__file__).resolve().parent.parent / "data"
 
 
-def format_result(symbol, company, result):
+def _format_items(items):
+    lines = []
+    for item in items:
+        lines.append(f"    {item.text}")
+        if item.link:
+            lines.append(f"      {item.link}")
+    return lines
+
+
+def format_check(check):
+    if check.flags:
+        lines = ["  RED FLAGS", *_format_items(check.flags)]
+    elif not check.unchecked:
+        lines = ["  Red flags: none found"]
+    elif check.checked:
+        lines = ["  Red flags: none found so far, but the checks aren't complete"]
+    else:
+        lines = ["  Red flags: not checked"]
+    if check.look:
+        lines += ["  Worth a look", *_format_items(check.look)]
+    if check.checked:
+        lines += ["  Checked", *(f"    {text}" for text in check.checked)]
+    if check.unchecked:
+        lines += ["  NOT CHECKED", *(f"    {text}" for text in check.unchecked)]
+    return lines
+
+
+def format_result(symbol, company, result, check):
     lines = [f"{symbol}: {company.name}"]
     if result.business != "Not rated":
         lines.append(f"  Business: {result.business.upper()}   Price: {(result.price or 'unknown').upper()}")
         lines.append(f"  If you own it: {result.own}   If you're watching: {result.watch}")
+    if result.held_back:
+        lines.append(f"  {result.held_back}")
     lines += [f"    {a.name:<11}{a.rating or '-':<8}{a.detail}" for a in result.areas]
     if result.price_detail:
         lines.append(f"    {'Price':<19}{result.price_detail}")
+    lines += format_check(check)
     lines += [f"  Note: {note}" for note in result.notes]
     return "\n".join(lines)
 
@@ -58,7 +88,8 @@ def main():
         return 1
     today = date.today()
     industries, ratios, message = read_nse(args.data / "nse", today)
-    print(message + "\n")
+    filings, pledges, problems = redflags.read_saved(args.data / "nse")
+    print("\n".join([message, *problems]) + "\n")
 
     for path in files:
         symbol = path.stem.upper()
@@ -75,9 +106,12 @@ def main():
             continue
         if industries and not industry and not bank:
             result.notes.append(f"{symbol} isn't in the Nifty 500, so no sector comparison. Check the file name.")
-        print(format_result(symbol, company, result) + "\n")
+        check = redflags.check(symbol, company.name, filings, pledges, today, is_bank=bank is not None)
+        scorecard.hold_back(result, check)
+        print(format_result(symbol, company, result, check) + "\n")
     return 0
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="replace")  # so a ₹ in a filing can't crash redirected output
     sys.exit(main())

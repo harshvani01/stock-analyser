@@ -1,12 +1,18 @@
+import contextlib
+import csv
+import io
 import tempfile
 import unittest
 import zipfile
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
+from analyser import __main__ as command
+from analyser import redflags
 from analyser.banks import BankFigures, read_banks
 from analyser.market import index_ratios, sector_ratio
-from analyser.scorecard import latest_due_quarter, rate
+from analyser.scorecard import hold_back, latest_due_quarter, rate
 from analyser.screener import Company, parse_export
 
 TODAY = date(2026, 12, 23)
@@ -103,12 +109,14 @@ class BankTest(unittest.TestCase):
                 self.assertEqual((result.own, result.watch), ("No call", "No call"))
 
 
-class SavedFilesTest(unittest.TestCase):
+class FolderTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
 
+
+class SavedFilesTest(FolderTest):
     def test_banks_file_keeps_the_newest_quarter(self):
         path = self.folder / "banks.csv"
         path.write_text("symbol,quarter,gross_npa,net_npa,capital_ratio\n"
@@ -129,6 +137,168 @@ class SavedFilesTest(unittest.TestCase):
         day, ratios = index_ratios(self.folder)
         self.assertEqual(day, date(2026, 12, 1))
         self.assertEqual(sector_ratio(ratios, "Financial Services", is_bank=True), ("Nifty Bank", 1.89))
+
+
+class RedFlagTest(FolderTest):
+    """Files are laid out like NSE's downloads, with made-up rows."""
+
+    def save_filings(self, *filings, months=range(13), day=date(2026, 11, 2), symbol="DEMO"):
+        """A routine filing every 30 days up to today, plus (type, text) `filings` by `symbol` on `day`."""
+        rows = [("DEMO", TODAY - timedelta(days=30 * month), "Press Release", "a new plant") for month in months]
+        rows += [(symbol, day, *filing) for filing in filings]
+        self.save("filings.csv", [{
+            "SYMBOL": symbol, "COMPANY NAME": "Demo & Co. Limited", "SUBJECT": kind,
+            "DETAILS": text if kind == "News Verification" else
+            f"Demo & Co. Limited has informed the Exchange regarding {text}.",
+            "BROADCAST DATE/TIME": f"{day:%d-%b-%Y} 18:23:52", "ATTACHMENT": f"https://example.com/{number}.pdf",
+        } for number, (symbol, day, kind, text) in enumerate(rows)])
+
+    def save_pledges(self, percent="0.00", holding="1000", company="Demo and Co. Limited", day=TODAY):
+        self.save("pledged.csv", [{
+            "NAME OF COMPANY": company, "TOTAL PROMOTER HOLDING NO. OF SHARES (A)": holding,
+            redflags.PLEDGED: percent, "BROADCAST DATE": f"{day:%d-%b-%Y} 16:30:38"}])
+
+    def save(self, name, rows):
+        with (self.folder / name).open("w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.DictWriter(f, list(rows[0]), quoting=csv.QUOTE_ALL)
+            writer.writeheader()
+            writer.writerows(rows)
+
+    def check(self, is_bank=False):
+        filings, pledges, problems = redflags.read_saved(self.folder)
+        self.assertEqual(problems, [])
+        return redflags.check("DEMO", "DEMO & CO LTD", filings, pledges, TODAY, is_bank)
+
+    def call(self, check):
+        result = rate(make_company(), TODAY, "Information Technology", ("Nifty IT", 20))  # a "Buy"
+        hold_back(result, check)
+        return result.own, result.watch
+
+    def test_only_serious_filings_are_red_flags(self):
+        self.save_pledges()
+        news = "The Exchange has sought clarification from Demo & Co. Limited with respect to recent news item captioned "
+        default = "Defaults on Payment of Interest/Principal"
+        cases = [
+            ("flag", default, default),
+            ("flag", "Updates", "disclosure of defaults on payment of interest"),
+            ("flag", "General Updates", "initiation of forensic audit"),
+            ("flag", "Resignation", "Resignation of Ms A as Chief Financial Officer of the company"),
+            ("flag", "Updates", "resignation of Ms A, CFO"),
+            ("flag", "Resignation", "Resignation of Mr B as Non- Executive Independent Director of the company"),
+            ("flag", "News Verification", news + '"Demo shares fall after report of firing three executives".'),
+            ("look", default, "Nil default for the quarter"),
+            ("look", "Resignation", "Resignation of Mr C w.e.f. November 02, 2026"),
+            ("look", "Resignation of Director/KMP/SMP", "Resignation of Director/KMP/SMP"),
+            ("look", "Cessation", "Cessation of Mr B as Managing Director of the company"),
+            ("look", "General Updates", "an internal review of a business arrangement"),
+            (None, "Resignation", "Resignation of Mr B as Non- Executive, Non- Independent Director of the company"),
+            (None, "Resignation", "Resignation of Mr D as Company Secretary of the company"),
+            (None, "Credit Rating- Revision", "upgrade of its Issuer Default Rating"),
+            (None, "News Verification", news + '"Fire at Demo\'s coal-fired plant halts output".'),
+        ]
+        for expected, kind, text in cases:
+            with self.subTest(kind=kind, text=text):
+                self.save_filings((kind, text))
+                check = self.check()
+                self.assertEqual((len(check.flags), len(check.look)), (expected == "flag", expected == "look"))
+                self.assertEqual(check.unchecked, [])
+                self.assertEqual(self.call(check)[1], "Wait" if expected == "flag" else "Buy")
+
+    def test_fraud_filing_is_a_red_flag_except_at_a_bank(self):
+        self.save_filings(("Frauds initial disclosure", "Frauds initial disclosure"))
+        for is_bank, flags in ((False, 1), (True, 0)):
+            with self.subTest(is_bank=is_bank):
+                check = self.check(is_bank)
+                self.assertEqual((len(check.flags), len(check.look)), (flags, 1 - flags))
+
+    def test_repeated_filings_are_listed_once(self):
+        self.save_pledges()
+        news = ("The Exchange has sought clarification from Demo & Co. Limited with respect to recent news item "
+                "captioned SEBI probes Demo. The response from the Company is ")
+        question, reply = ("News Verification", news + "awaited."), ("News Verification", news + "attached.")
+        orders = ("Action(s) taken or orders passed", "Action(s) taken or orders passed")
+        unnamed = ("Resignation of Director/KMP/SMP", "Resignation of Director/KMP/SMP")
+        independent = ("Resignation of Independent director", "Resignation of Independent director")
+        auditor = ("Resignation of Statutory Auditor", "Resignation of Statutory Auditor")
+        chair = ("Resignation", "Resignation of Mr B as Chairman of the company")
+        finance_chief = ("Resignation", "Resignation of Ms A as Chief Financial Officer of the company")
+        cases = {
+            "NSE's question and the company's reply": ((question, reply), (1, 0)),
+            "orders, which are only counted": ((orders, orders), (0, 1)),
+            "two unnamed resignations": ((unnamed, unnamed), (0, 2)),
+            "one resignation, with and without the name": ((chair, independent, unnamed), (1, 0)),
+            "different people on the same day": ((finance_chief, independent, auditor), (3, 0)),
+        }
+        for name, (filings, expected) in cases.items():
+            with self.subTest(name):
+                self.save_filings(*filings)
+                check = self.check()
+                self.assertEqual((len(check.flags), len(check.look)), expected)
+
+    def test_filings_from_the_same_second_keep_the_same_order(self):
+        self.save_filings(("Resignation", "Resignation of Mr B as Chairman of the company"),
+                          ("Resignation", "Resignation of Ms A as Chief Financial Officer of the company"))
+        filings = sorted(redflags.read_saved(self.folder)[0], key=repr)
+        listed = [redflags.check("DEMO", "DEMO & CO LTD", group, {}, TODAY).flags for group in (filings, filings[::-1])]
+        self.assertEqual(len(listed[0]), 2)
+        self.assertEqual(*listed)
+
+    def test_only_this_companys_last_year_counts(self):
+        for symbol, days_ago, flags in (("DEMO", 365, 1), ("DEMO", 366, 0), ("OTHER", 10, 0)):
+            with self.subTest(symbol=symbol, days_ago=days_ago):
+                self.save_filings(("Resignation", "Resignation of Mr B as Chairman of the company"),
+                                  day=TODAY - timedelta(days=days_ago), symbol=symbol)
+                self.assertEqual(len(self.check().flags), flags)
+
+    def test_unfinished_checks_hold_back_a_buy(self):
+        cases = {
+            "nothing saved": (None, None),
+            "only the pledged-data file saved": (None, {}),
+            "filings stop two months ago": (range(2, 13), {}),
+            "a gap in the middle": ([0, 1, 2, 6, 7, 8, 9, 10, 11, 12], {}),
+            "company not in the pledged-data file": (range(13), {"company": "Other Limited"}),
+            "no figure in the pledged-data file": (range(13), {"percent": ""}),
+            "old pledged-data file": (range(13), {"day": date(2026, 9, 1)}),
+        }
+        for name, (months, pledges) in cases.items():
+            with self.subTest(name):
+                if months:
+                    self.save_filings(months=months)
+                if pledges is not None:
+                    self.save_pledges(**pledges)
+                check = self.check()
+                self.assertEqual(check.flags, [])
+                self.assertEqual(len(check.unchecked), 2 if pledges is None else 1)
+                self.assertEqual(self.call(check), ("Hold, don't add", "Wait"))
+
+    def test_pledging_over_a_quarter_of_promoter_shares_is_a_red_flag(self):
+        self.save_filings()
+        for percent, holding, flags in (("25.00", "1000", 0), ("25.10", "1000", 1), ("", "0", 0)):
+            with self.subTest(percent=percent, holding=holding):
+                self.save_pledges(percent, holding)
+                check = self.check()
+                self.assertEqual((len(check.flags), check.unchecked), (flags, []))
+
+    def test_file_saved_from_excel_is_skipped_and_reported(self):
+        self.save("filings.csv", [dict.fromkeys(redflags.FILING_COLUMNS, "01-10-2026 18:23")])
+        filings, _, problems = redflags.read_saved(self.folder)
+        self.assertEqual((len(filings), len(problems)), (0, 1))
+        self.assertIn("filings.csv", problems[0])
+
+    def test_command_prints_the_lowered_call_and_why(self):
+        data, self.folder = self.folder, self.folder / "nse"
+        for folder in (self.folder, data / "screener"):
+            folder.mkdir()
+        (data / "screener" / "DEMO.xlsx").touch()
+        self.save_filings(("Resignation", "Resignation of Mr B as Chairman of the company"))
+        self.save_pledges()
+        output = io.StringIO()
+        with (patch("sys.argv", ["analyser", "--data", str(data)]), patch.object(command, "date") as clock,
+              patch.object(command, "parse_export", return_value=make_company()), contextlib.redirect_stdout(output)):
+            clock.today.return_value = TODAY
+            command.main()
+        for text in ("If you're watching: Wait", "Lowered because of the red flags", "Resignation of Mr B as Chairman"):
+            self.assertIn(text, output.getvalue())
 
 
 def write_export(path, rows):
