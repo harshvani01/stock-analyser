@@ -1,18 +1,22 @@
 import contextlib
 import csv
 import io
+import json
+import os
+import shutil
 import tempfile
 import unittest
 import zipfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from analyser import __main__ as command
-from analyser import redflags
+from analyser import dips, prices, redflags
 from analyser.banks import BankFigures, read_banks
 from analyser.market import index_ratios, sector_ratio
-from analyser.scorecard import hold_back, latest_due_quarter, rate
+from analyser.scorecard import Result, hold_back, latest_due_quarter, rate
 from analyser.screener import Company, parse_export
 
 TODAY = date(2026, 12, 23)
@@ -71,6 +75,12 @@ class ScorecardTest(unittest.TestCase):
 
     def test_financial_companies_are_not_rated(self):
         self.assertEqual(rate(make_company(), TODAY, "Financial Services").watch, "Not rated")
+
+    def test_latest_price_updates_the_pe(self):
+        company = make_company(price=100)  # P/E 15
+        self.assertEqual(rate(company, TODAY, close=120).price_detail, "P/E 18.0 vs own 5y median 20.0")
+        halved = rate(company, TODAY, close=50)  # a crash or a bonus, so it mustn't look cheap
+        self.assertEqual((halved.price, halved.watch), (None, "Wait"))
 
 
 def make_bank(**annual):
@@ -139,8 +149,8 @@ class SavedFilesTest(FolderTest):
         self.assertEqual(sector_ratio(ratios, "Financial Services", is_bank=True), ("Nifty Bank", 1.89))
 
 
-class RedFlagTest(FolderTest):
-    """Files are laid out like NSE's downloads, with made-up rows."""
+class NseFilesTest(FolderTest):
+    """Saves files laid out like NSE's downloads, with made-up rows."""
 
     def save_filings(self, *filings, months=range(13), day=date(2026, 11, 2), symbol="DEMO"):
         """A routine filing every 30 days up to today, plus (type, text) `filings` by `symbol` on `day`."""
@@ -164,6 +174,8 @@ class RedFlagTest(FolderTest):
             writer.writeheader()
             writer.writerows(rows)
 
+
+class RedFlagTest(NseFilesTest):
     def check(self, is_bank=False):
         filings, pledges, problems = redflags.read_saved(self.folder)
         self.assertEqual(problems, [])
@@ -285,20 +297,177 @@ class RedFlagTest(FolderTest):
         self.assertEqual((len(filings), len(problems)), (0, 1))
         self.assertIn("filings.csv", problems[0])
 
-    def test_command_prints_the_lowered_call_and_why(self):
-        data, self.folder = self.folder, self.folder / "nse"
-        for folder in (self.folder, data / "screener"):
+
+def weekly(*latest):
+    """60 weekly (day, price) pairs up to yesterday: all 100, except the `latest` ones."""
+    values = [100] * (60 - len(latest)) + list(latest)
+    return [(TODAY - timedelta(days=1 + 7 * weeks_ago), value)
+            for weeks_ago, value in enumerate(reversed(values))][::-1]
+
+
+def stock_reply(*latest):
+    """What Alpha Vantage sends for weekly prices."""
+    rows = [f"{day},0,0,0,{price},{price},0,0\r\n" for day, price in reversed(weekly(*latest))]
+    return "timestamp,open,high,low,close,adjusted close,volume,dividend amount\r\n" + "".join(rows)
+
+
+def fund_reply(*latest):
+    """What mfapi.in sends."""
+    return json.dumps({"data": [{"date": f"{day:%d-%m-%Y}", "nav": str(nav)}
+                                for day, nav in reversed(weekly(*latest))]})
+
+
+class PriceTest(FolderTest):
+    def update(self, symbols, replies, funds=()):
+        """Runs prices.update with `replies` by symbol or fund code. Returns what was asked for, and the problems."""
+        asked = []
+
+        def fetch(url):
+            query = parse_qs(urlsplit(url).query)
+            asked.append(query["symbol"][0] if "symbol" in query else int(urlsplit(url).path.split("/")[-1]))
+            if isinstance(reply := replies[asked[-1]], Exception):
+                raise reply
+            return reply
+
+        with (patch.object(prices, "_fetch", fetch), patch.object(prices.time, "sleep"),
+              contextlib.redirect_stdout(io.StringIO())):
+            return asked, prices.update(self.folder, symbols, funds, "MYKEY", TODAY)
+
+    def test_oldest_prices_are_updated_first_until_the_daily_limit(self):
+        for symbol, days_ago in (("FRESH", 0), ("OLD", 1), ("OLDER", 3), ("OLDEST", 5)):
+            path = self.folder / f"{symbol}.csv"
+            path.write_text("saved earlier")
+            os.utime(path, (datetime(2026, 12, 23 - days_ago, 12).timestamp(),) * 2)
+        limit = '{"Information": "We have detected your API key as MYKEY and our rate limit is 25 requests per day."}'
+        asked, problems = self.update(["FRESH", "OLD", "OLDER", "OLDEST", "NEW"], {
+            "NEW.BSE": stock_reply(), "OLDEST.BSE": stock_reply(), "OLDER.BSE": limit})
+        self.assertEqual(asked, ["NEW.BSE", "OLDEST.BSE", "OLDER.BSE"])
+        self.assertEqual(len(prices.read_stock(self.folder, "OLDEST", TODAY)), 60)
+        self.assertEqual((self.folder / "OLDER.csv").read_text(), "saved earlier")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("No new prices for OLDER, OLD.", problems[0])
+        self.assertNotIn("MYKEY", problems[0])
+
+    def test_one_bad_reply_does_not_stop_the_rest(self):
+        unknown = '{"Error Message": "Invalid API call. Please retry or visit the documentation."}'
+        _, problems = self.update(["ODD", "DEMO"], {
+            "ODD.BSE": unknown, "DEMO.BSE": stock_reply(), 1: '{"data": []}', 2: fund_reply(), 3: OSError("offline")},
+            funds=[1, 2, 3])
+        self.assertEqual({path.name for path in self.folder.iterdir()}, {"DEMO.csv", "2.json"})
+        self.assertEqual(len(problems), 3)
+
+    def test_prices_over_a_week_old_are_not_used(self):
+        (self.folder / "DEMO.csv").write_text(stock_reply())  # up to yesterday
+        for days, used in ((6, True), (7, False)):
+            self.assertEqual(bool(prices.read_stock(self.folder, "DEMO", TODAY + timedelta(days=days))), used)
+
+    def test_unit_split_in_a_fund_is_not_a_crash(self):
+        rows = [("22-12-2026", "10.1"), ("21-12-2026", "100"), ("18-12-2026", "98")]
+        levels = prices.parse_fund(json.dumps({"data": [{"date": day, "nav": nav} for day, nav in rows]}))
+        self.assertEqual([round(level, 2) for _, level in levels], [1, 1.02, 1.02])
+
+
+class DipTest(unittest.TestCase):
+    def find(self, stock, *funds):
+        names = ("Nifty IT", "Nifty 500")[-len(funds):]
+        return dips.find([prices.Week(day, price, price) for day, price in weekly(*stock)], list(zip(names, funds)))
+
+    def test_finds_what_explains_a_fall(self):
+        flat, slow = weekly(), (97, 94, 90)
+        cases = {
+            "9% isn't a dip": ((97, 94, 91), [flat], ("", False)),
+            "the market fell half as much": (slow, [weekly(98, 96, 95)], ("market", False)),
+            "the market fell less than half as much": (slow, [weekly(98, 97, 96)], ("own", False)),
+            "the market fell 9 points less": ((95, 90, 85, 80, 75), [weekly(97, 94, 91, 87, 84)], ("market", False)),
+            "the market fell 10 points less": ((95, 90, 85, 80, 75), [weekly(97, 94, 91, 88, 85)], ("own", False)),
+            "sector and market": (slow, [weekly(*slow), weekly(*slow)], ("market", False)),
+            "only the sector": (slow, [weekly(*slow), flat], ("sector", False)),
+            "only the market, so not the sector": (slow, [flat, weekly(*slow)], ("own", False)),
+            "8% in a week": ((92,), [flat], ("own", True)),
+            "8% in a week with the market": ((92,), [weekly(96)], ("market", False)),
+            "a week of its own in a market fall": ((90, 89, 88), [weekly(100, 94, 94)], ("own", True)),
+            "a sharp week 3 weeks ago": ((88,) * 4, [flat], ("own", True)),
+            "a sharp week 4 weeks ago": ((88,) * 5, [flat], ("own", False)),
+            "mostly recovered": ((88, 95), [flat], ("", False)),
+            "the fund's latest price isn't out yet": ((88,), [flat[:-1]], ("unclear", True)),
+            "only the sector's isn't": (slow, [flat[:-1], weekly(*slow)], ("market", False)),
+            "halved, so maybe a bonus": ((50,), [flat], ("", True)),
+            "halved 5 weeks ago": ((50,) * 6, [flat], ("", False)),
+        }
+        for name, (stock, funds, expected) in cases.items():
+            with self.subTest(name):
+                dip = self.find(stock, *funds)
+                self.assertEqual((dip.cause, dip.sharp_fall), expected)
+                self.assertEqual(dip.facts.startswith("can't say"), name.startswith("halved"))
+
+    def test_only_a_strong_company_in_a_market_dip_says_dont_worry(self):
+        clean, flagged = redflags.Check(), redflags.Check(flags=[redflags.Item("the CFO resigned")])
+        unfinished = redflags.Check(unchecked=["filings"])
+        cases = [
+            ("Strong", "Fair", "market", clean, "Strong company, just a dip."),
+            ("Strong", "Fair", "market", flagged, "read the red flags below"),
+            ("Strong", "Fair", "market", unfinished, "Finish the red-flag checks below"),
+            ("Strong", "Fair", "sector", clean, "its whole sector is down"),
+            ("Strong", "Fair", "own", clean, "look into this before you buy more"),
+            ("Strong", "Fair", "unclear", clean, "can't tell whether it's just a dip"),
+            ("Strong", "Expensive", "", clean, "Good company, pricey stock."),
+            ("Average", "Cheap", "market", clean, "don't count on this being just a dip"),
+            ("Weak", "Cheap", "market", clean, "Avoid it, or consider selling."),
+            ("Weak", "Cheap", "", clean, "the business doesn't back this rally"),
+            ("No call", "Cheap", "market", clean, ""),
+        ]
+        for business, price, cause, check, expected in cases:
+            with self.subTest(business=business, price=price, cause=cause, check=check):
+                result = Result(business, price, watch="No call" if business == "No call" else "")
+                dip = dips.Dip("", cause, rally=0 if cause else 12)
+                text = " ".join(dips.message(make_company(), result, check, dip))
+                self.assertIn(expected, text)
+                self.assertEqual(bool(text), bool(expected))
+                self.assertEqual("don't worry" in text, expected == "Strong company, just a dip.")
+
+
+class CommandTest(NseFilesTest):
+    def setUp(self):
+        super().setUp()
+        self.data, self.folder = self.folder, self.folder / "nse"
+        for folder in (self.folder, self.data / "screener"):
             folder.mkdir()
-        (data / "screener" / "DEMO.xlsx").touch()
-        self.save_filings(("Resignation", "Resignation of Mr B as Chairman of the company"))
+        (self.data / "screener" / "DEMO.xlsx").touch()
         self.save_pledges()
+
+    def run_command(self):
         output = io.StringIO()
-        with (patch("sys.argv", ["analyser", "--data", str(data)]), patch.object(command, "date") as clock,
-              patch.object(command, "parse_export", return_value=make_company()), contextlib.redirect_stdout(output)):
+        with (patch("sys.argv", ["analyser", "--data", str(self.data)]), patch.object(command, "date") as clock,
+              patch.object(command, "parse_export", return_value=make_company(price=100)),
+              contextlib.redirect_stdout(output)):
             clock.today.return_value = TODAY
             command.main()
+        return output.getvalue()
+
+    def test_prints_the_lowered_call_and_why(self):
+        self.save_filings(("Resignation", "Resignation of Mr B as Chairman of the company"))
+        output = self.run_command()
         for text in ("If you're watching: Wait", "Lowered because of the red flags", "Resignation of Mr B as Chairman"):
-            self.assertIn(text, output.getvalue())
+            self.assertIn(text, output)
+
+    def test_explains_a_fall_with_new_prices(self):
+        self.save_filings()
+        (self.data / "alphavantage_key.txt").write_text("MYKEY\n")
+        cases = {
+            "with the market": ((97, 94, 90), (98, 96, 95), [
+                "Strong company, just a dip.", "If you're watching: Buy", "P/E 13.5", "₹90.00 on 22 Dec is 10% below",
+                "Rethink if the December-quarter results (due by 14 Feb 2027) show profit falling."]),
+            "sharply, on its own": ((88,) * 4, (), [
+                "look into this", "If you're watching: Wait", "Lowered because of its recent sharp fall."]),
+            "the same, a week earlier": ((88,) * 5, (), ["look into this", "If you're watching: Buy"]),
+        }
+        for name, (stock, market, expected) in cases.items():
+            with self.subTest(name), patch.object(prices, "_fetch") as fetch:
+                shutil.rmtree(self.data / "prices", ignore_errors=True)
+                fetch.side_effect = [stock_reply(*stock), fund_reply(*market)]
+                output = self.run_command()
+                for text in expected:
+                    self.assertIn(text, output)
 
 
 def write_export(path, rows):
@@ -330,6 +499,7 @@ class ScreenerTest(unittest.TestCase):
         years = [None, 45382, 45747, 46112]  # 31 March 2024, 2025, 2026
         rows = {
             1: ["COMPANY NAME", "DEMO & CO LTD"],
+            8: ["Current Price", 500],
             9: ["Market Capitalization", 1000],
             15: ["PROFIT & LOSS"],
             16: ["Report Date", *years],
@@ -350,7 +520,7 @@ class ScreenerTest(unittest.TestCase):
             path = Path(folder) / "DEMO.xlsx"
             write_export(path, rows)
             company = parse_export(path)
-        self.assertEqual(company.name, "DEMO & CO LTD")
+        self.assertEqual((company.name, company.price), ("DEMO & CO LTD", 500))
         self.assertEqual(company.years, [date(2024, 3, 31), date(2025, 3, 31), date(2026, 3, 31)])
         self.assertEqual(company.annual["Sales"], [100, 120, 140])
         self.assertEqual(company.annual["Reserves"], [50, 60, 70])

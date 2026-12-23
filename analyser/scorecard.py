@@ -1,5 +1,5 @@
 """Fundamentals scorecard and base call. Tune the cut-offs below."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from statistics import mean, median
 
@@ -15,6 +15,7 @@ NET_NPA_STRONG, NET_NPA_WEAK = 0.5, 1.5  # bad loans after provisions, % of loan
 CAPITAL_STRONG, CAPITAL_WEAK = 16, 13  # total capital adequacy ratio, %
 
 EXPENSIVE, CHEAP = 1.3, 0.8  # P/E (P/B for banks) against own 5-year median and sector
+MIN_CHANGE, MAX_CHANGE = 0.75, 1.33  # price now / price in the export; outside these, it may be a bonus or split
 LENDER_INTEREST_SHARE = 0.25  # interest / sales, used when industry is unknown
 
 STRONG, OK, WEAK = "Strong", "OK", "Weak"
@@ -226,12 +227,17 @@ def bank_valuation(company, sector=None):
     return _compare("P/B", company.market_cap / net_worth, 2, history, sector)
 
 
+def results_due(quarter_end):
+    """The deadline for a quarter's results: 45 days, or 60 for March."""
+    return quarter_end + timedelta(days=60 if quarter_end.month == 3 else 45)
+
+
 def latest_due_quarter(today):
-    """Latest quarter end whose results deadline has passed (45 days, 60 for March)."""
+    """Latest quarter end whose results deadline has passed."""
     for year in (today.year, today.year - 1):
         for month, day in ((12, 31), (9, 30), (6, 30), (3, 31)):
             end = date(year, month, day)
-            if today > end + timedelta(days=60 if month == 3 else 45):
+            if today > results_due(end):
                 return end
 
 
@@ -256,8 +262,11 @@ def base_call(business, price):
     return "No call", "No call"
 
 
-def rate(company, today, industry=None, sector=None, bank=None):
-    """`sector` is (index name, P/E), or P/B for a bank. `bank` is its typed BankFigures."""
+def rate(company, today, industry=None, sector=None, bank=None, close=None):
+    """`sector` is (index name, P/E), or P/B for a bank. `bank` is its typed BankFigures.
+
+    `close` is the latest share price. Without it, the price is the one from the day of the export.
+    """
     if bank is None and is_lender(company, industry):
         return Result("Not rated", own="Not rated", watch="Not rated",
                       notes=["If this is a bank, add its figures to data\\banks.csv (see README). "
@@ -266,14 +275,21 @@ def rate(company, today, industry=None, sector=None, bank=None):
     if years < 3:
         return Result("No call", notes=["Fewer than 4 years of results."])
 
+    change = close / company.price if close and company.price else 1
+    company = replace(company, market_cap=company.market_cap * change)
     if bank:
         areas = [bank_growth(company, years), bank_returns(company, years), bad_loans(bank), bank_capital(bank)]
         price, price_detail = bank_valuation(company, sector)
     else:
         areas = [growth(company, years), returns(company, years), debt(company), cash_quality(company, years)]
         price, price_detail = valuation(company, sector)
+    if not MIN_CHANGE < change < MAX_CHANGE:
+        price, price_detail = None, (f"it was ₹{company.price:,.0f} in the export and is ₹{close:,.0f} now, so export "
+                                     "the file again in case there was a bonus or split")
     result = Result(overall(areas), price, price_detail, areas=areas)
     result.own, result.watch = base_call(result.business, result.price)
+    if close and not company.price:
+        result.notes.append("The export has no share price, so the P/E or P/B is from the day you exported it.")
 
     due = latest_due_quarter(today)
     if not company.quarters or company.quarters[-1] < due:
@@ -287,9 +303,14 @@ def rate(company, today, industry=None, sector=None, bank=None):
     return result
 
 
-def hold_back(result, check):
-    """Lower a "Buy" if `check` (a redflags.Check) found red flags or couldn't be completed."""
-    if result.watch == "Buy" and (check.flags or check.unchecked):
-        reason = "of the red flags below" if check.flags else "the red-flag checks below aren't complete"
-        result.held_back = f"Lowered because {reason}. On fundamentals and price alone: {result.own} / {result.watch}."
+def hold_back(result, check, sharp_fall=False):
+    """Lower a "Buy" after a sharp fall, or if `check` (a redflags.Check) found red flags or couldn't be completed."""
+    reasons = []
+    if check.flags or check.unchecked:
+        reasons.append("of the red flags below" if check.flags else "the red-flag checks below aren't complete")
+    if sharp_fall:
+        reasons.append("of its recent sharp fall")
+    if result.watch == "Buy" and reasons:
+        result.held_back = (f"Lowered because {' and because '.join(reasons)}. "
+                            f"On fundamentals and price alone: {result.own} / {result.watch}.")
         result.own, result.watch = "Hold, don't add", "Wait"

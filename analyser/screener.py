@@ -20,6 +20,7 @@ class Company:
     shares: list
     quarters: list
     quarterly: dict
+    price: float | None = None  # on the day of the export, like market_cap
 
 
 def parse_export(path):
@@ -52,6 +53,7 @@ def parse_export(path):
         columns = date_columns(header)
         return columns, [_EXCEL_EPOCH + timedelta(days=int(cells[(header, c)])) for c in columns]
 
+    price_row = next((row for row, label in labels.items() if label.lower() == "current price"), None)
     year_columns, years = dates("PROFIT & LOSS")
     quarter_columns, quarters = dates("Quarters")
     annual = {}
@@ -67,4 +69,5 @@ def parse_export(path):
         shares=values(find("Adjusted Equity Shares in Cr"), year_columns),
         quarters=quarters,
         quarterly=block("Quarters", quarter_columns),
+        price=cells.get((price_row, 2)),
     )

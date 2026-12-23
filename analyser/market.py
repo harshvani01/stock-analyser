@@ -1,4 +1,4 @@
-"""Industry and sector data from two NSE files you save by hand in data/nse.
+"""Industry and sector data from two NSE files you save by hand in data/nse, and the fund that tracks each index.
 
 NSE's terms ban automated downloads, so nothing here uses the network.
 """
@@ -29,6 +29,24 @@ SECTOR_INDEX = {
 }
 DEFAULT_INDEX = "Nifty 500"
 BANK_INDEX = "Nifty Bank"
+
+# Index -> a fund that tracks it (its code on mfapi.in), to show how the index moved. The other sectors have no
+# suitable fund, so their stocks are compared with the whole market only.
+INDEX_FUND = {
+    "Nifty 500": 147625,
+    "Nifty Auto": 150643,
+    "Nifty Bank": 147620,
+    "Nifty Cement": 154476,
+    "Nifty Chemicals": 153934,
+    "Nifty Financial Services": 152577,
+    "Nifty FMCG": 149072,
+    "Nifty Healthcare Index": 148957,
+    "Nifty IT": 150468,
+    "Nifty Metal": 152769,
+    "Nifty Oil & Gas": 152748,
+    "Nifty Power": 153744,  # tracks the BSE Power index instead
+    "Nifty Realty": 152521,
+}
 
 
 def _rows(path):
@@ -65,13 +83,20 @@ def index_ratios(folder):
     }
 
 
+def _sector_index(industry, is_bank):
+    if is_bank:
+        return BANK_INDEX
+    return SECTOR_INDEX.get(industry, DEFAULT_INDEX) if industry else None
+
+
 def sector_ratio(ratios, industry, is_bank):
     """(index name, its P/E, or P/B for a bank), or None if there's nothing to compare with."""
-    if is_bank:
-        index, ratio = BANK_INDEX, "P/B"
-    elif industry:
-        index, ratio = SECTOR_INDEX.get(industry, DEFAULT_INDEX), "P/E"
-    else:
-        return None
-    value = ratios.get(index.lower(), {}).get(ratio)
+    index = _sector_index(industry, is_bank)
+    value = ratios.get(index.lower(), {}).get("P/B" if is_bank else "P/E") if index else None
     return (index, value) if value else None
+
+
+def index_funds(industry, is_bank):
+    """{index name: fund code} to compare a stock's moves with: its sector, if a fund tracks it, then the market."""
+    names = (_sector_index(industry, is_bank), DEFAULT_INDEX)
+    return {name: INDEX_FUND[name] for name in names if name in INDEX_FUND}

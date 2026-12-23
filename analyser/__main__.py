@@ -5,7 +5,7 @@ import zipfile
 from datetime import date
 from pathlib import Path
 
-from . import market, redflags, scorecard
+from . import dips, market, prices, redflags, scorecard
 from .banks import read_banks
 from .screener import parse_export
 
@@ -39,8 +39,9 @@ def format_check(check):
     return lines
 
 
-def format_result(symbol, company, result, check):
+def format_result(symbol, company, result, check, dip):
     lines = [f"{symbol}: {company.name}"]
+    lines += [f"  {line}" for line in dips.message(company, result, check, dip)]
     if result.business != "Not rated":
         lines.append(f"  Business: {result.business.upper()}   Price: {(result.price or 'unknown').upper()}")
         lines.append(f"  If you own it: {result.own}   If you're watching: {result.watch}")
@@ -49,6 +50,8 @@ def format_result(symbol, company, result, check):
     lines += [f"    {a.name:<11}{a.rating or '-':<8}{a.detail}" for a in result.areas]
     if result.price_detail:
         lines.append(f"    {'Price':<19}{result.price_detail}")
+    if dip:
+        lines.append(f"    {'Dip':<19}{dip.facts}")
     lines += format_check(check)
     lines += [f"  Note: {note}" for note in result.notes]
     return "\n".join(lines)
@@ -63,7 +66,7 @@ def read_nse(folder, today):
         return {}, {}, f"Warning: couldn't read the NSE files in {folder} ({error}); no sector comparison."
     if not ratios:
         return industries, {}, f"No ind_close_all file in {folder}, so no sector comparison (see README)."
-    message = f"Sector figures: NSE file of {index_date:%d %b %Y}. Stock prices: the day you exported each file."
+    message = f"Sector figures: NSE file of {index_date:%d %b %Y}."
     if (today - index_date).days > 30:
         message += "\nWarning: the NSE file is over 30 days old; save a newer one."
     if not industries:
@@ -89,15 +92,25 @@ def main():
     today = date.today()
     industries, ratios, message = read_nse(args.data / "nse", today)
     filings, pledges, problems = redflags.read_saved(args.data / "nse")
+
+    symbols = [path.stem.upper() for path in files]
+    funds = {symbol: market.index_funds(industries.get(symbol), symbol in banks) for symbol in symbols}
+    folder, key = args.data / "prices", prices.read_key(args.data / "alphavantage_key.txt")
+    if key:
+        codes = {code for group in funds.values() for code in group.values()}
+        problems += prices.update(folder, symbols, sorted(codes), key, today)
+    else:
+        problems.append("No Alpha Vantage key, so no new daily prices (see README). Without them there's no dip check, "
+                        "and P/E or P/B is from the day you exported each file.")
     print("\n".join([message, *problems]) + "\n")
 
-    for path in files:
-        symbol = path.stem.upper()
+    for path, symbol in zip(files, symbols):
         bank, industry = banks.get(symbol), industries.get(symbol)
         sector = market.sector_ratio(ratios, industry, is_bank=bank is not None)
+        weeks = prices.read_stock(folder, symbol, today)
         try:
             company = parse_export(path)
-            result = scorecard.rate(company, today, industry, sector, bank)
+            result = scorecard.rate(company, today, industry, sector, bank, weeks[-1].close if weeks else None)
         except KeyError as error:
             print(f"{symbol}: couldn't read {path.name} ({error} is missing)\n")
             continue
@@ -106,9 +119,15 @@ def main():
             continue
         if industries and not industry and not bank:
             result.notes.append(f"{symbol} isn't in the Nifty 500, so no sector comparison. Check the file name.")
+        dip = None
+        if weeks:
+            dip = dips.find(weeks, [(name, prices.read_fund(folder, code)) for name, code in funds[symbol].items()])
+        elif key:
+            result.notes.append("No price from the last 7 days, so there's no dip check, "
+                                "and P/E or P/B is from the day you exported the file.")
         check = redflags.check(symbol, company.name, filings, pledges, today, is_bank=bank is not None)
-        scorecard.hold_back(result, check)
-        print(format_result(symbol, company, result, check) + "\n")
+        scorecard.hold_back(result, check, sharp_fall=dip is not None and dip.sharp_fall)
+        print(format_result(symbol, company, result, check, dip) + "\n")
     return 0
 
 
