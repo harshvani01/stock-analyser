@@ -5,7 +5,7 @@ import zipfile
 from datetime import date
 from pathlib import Path
 
-from . import dips, market, prices, redflags, scorecard
+from . import dips, market, news, prices, redflags, scorecard
 from .banks import read_banks
 from .screener import parse_export
 
@@ -39,20 +39,36 @@ def format_check(check):
     return lines
 
 
-def format_result(symbol, company, result, check, dip):
+def format_news(found):
+    lines = []
+    if found.serious:
+        lines += ["  NEWS THAT MAY BE SERIOUS", *_format_items(found.serious)]
+    if found.other:
+        lines += ["  Other news" if found.serious else "  News", *_format_items(found.other)]
+    if found.more:
+        lines.append(f"    and {found.more} more")
+    if not lines:
+        lines = ["  News: no headline names it"]
+    return [*lines, f"    ({found.covered})", "  Search Reddit", f"    {found.reddit}"]
+
+
+def format_result(symbol, company, result, check, dip, found):
     lines = [f"{symbol}: {company.name}"]
-    lines += [f"  {line}" for line in dips.message(company, result, check, dip)]
+    lines += [f"  {line}" for line in dips.message(company, result, check, dip, bool(found.serious))]
     if result.business != "Not rated":
         lines.append(f"  Business: {result.business.upper()}   Price: {(result.price or 'unknown').upper()}")
         lines.append(f"  If you own it: {result.own}   If you're watching: {result.watch}")
     if result.held_back:
         lines.append(f"  {result.held_back}")
+    if found.serious:
+        lines.append("  Some recent headlines sound serious. Read them below before you act.")
     lines += [f"    {a.name:<11}{a.rating or '-':<8}{a.detail}" for a in result.areas]
     if result.price_detail:
         lines.append(f"    {'Price':<19}{result.price_detail}")
     if dip:
         lines.append(f"    {'Dip':<19}{dip.facts}")
     lines += format_check(check)
+    lines += format_news(found)
     lines += [f"  Note: {note}" for note in result.notes]
     return "\n".join(lines)
 
@@ -102,6 +118,8 @@ def main():
     else:
         problems.append("No Alpha Vantage key, so no new daily prices (see README). Without them there's no dip check, "
                         "and P/E or P/B is from the day you exported each file.")
+    problems += news.update(args.data / "news", today)
+    saved_news = news.read_saved(args.data / "news", today)
     print("\n".join([message, *problems]) + "\n")
 
     for path, symbol in zip(files, symbols):
@@ -126,8 +144,10 @@ def main():
             result.notes.append("No price from the last 7 days, so there's no dip check, "
                                 "and P/E or P/B is from the day you exported the file.")
         check = redflags.check(symbol, company.name, filings, pledges, today, is_bank=bank is not None)
+        news.check_regulators(check, symbol, company.name, saved_news, today)
         scorecard.hold_back(result, check, sharp_fall=dip is not None and dip.sharp_fall)
-        print(format_result(symbol, company, result, check, dip) + "\n")
+        found = news.find(symbol, company.name, saved_news, today)
+        print(format_result(symbol, company, result, check, dip, found) + "\n")
     return 0
 
 

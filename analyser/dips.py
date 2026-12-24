@@ -133,7 +133,7 @@ def find(weeks, indexes):
     return Dip(facts, "own", why, any(move.end > recent for move, _ in alone))
 
 
-def message(company, result, check, dip):
+def message(company, result, check, dip, serious_news=False):
     """Lines saying what to make of the price, or [] if there's nothing to add to the call.
 
     `result` is a scorecard.Result, `check` a redflags.Check, and `dip` can be None.
@@ -162,6 +162,9 @@ def message(company, result, check, dip):
     elif check.unchecked:
         lines = [f"Strong business, and {down}, so this is probably just a dip. "
                  "Finish the red-flag checks below before you rely on that."]
+    elif serious_news:
+        lines = [f"Strong business, and {down}, so this is probably just a dip, "
+                 "unless the serious news below says otherwise."]
     elif dip.cause == "market":
         lines = [f"Strong company, just a dip. The fundamentals are strong, {down} and no red flags were found, "
                  "so don't worry."]

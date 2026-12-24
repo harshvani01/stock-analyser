@@ -1,8 +1,8 @@
 # Stock analyser
 
-Personal, long-term research on NSE stocks. It rates a company's fundamentals, checks its filings for red flags, and tells you whether a fall in the price looks like just a dip.
+Personal, long-term research on NSE stocks. It rates a company's fundamentals, looks for red flags in its filings and in RBI and SEBI announcements, lists recent headlines, and tells you whether a fall in the price looks like just a dip.
 
-It downloads only prices. You save the other files yourself, because NSE's terms ban automated downloads and Screener has no API.
+It downloads prices, announcements and headlines. You save the other files yourself, because NSE's terms ban automated downloads and Screener has no API.
 
 ## Use
 
@@ -27,7 +27,7 @@ It downloads only prices. You save the other files yourself, because NSE's terms
    uv run --python 3.12 --no-project python -m analyser
    ```
 
-   Run it in the morning, when the previous trading day's stock and fund prices are both out.
+   Run it every morning, when the previous trading day's stock and fund prices are both out. SEBI's and BusinessLine's feeds only go back a few days, so a longer gap leaves holes in the [news](#news).
 
 Keep the files fresh:
 
@@ -76,13 +76,13 @@ Three things lower "Buy" to "Wait" and "Hold, OK to add" to "Hold, don't add". N
 - a red-flag check that isn't complete
 - an unexplained sharp fall in the last 4 weeks (see [Dips](#dips))
 
-Cut-offs are at the top of `analyser\scorecard.py` and `analyser\dips.py`, and red-flag rules at the top of `analyser\redflags.py`.
+Cut-offs are at the top of `analyser\scorecard.py` and `analyser\dips.py`, and red-flag rules at the top of `analyser\redflags.py` and `analyser\news.py`. If a stock's news is missed or isn't about it, change the names in `analyser\names.py`.
 
 ## Dips
 
 A stock is in a dip when it's at least 10% below its highest weekly close of the last 13 weeks. If it fell 8% or more in one of the last 4 weeks, being 8% below is enough.
 
-The fall is then compared with index funds for the stock's sector and the whole market. For a Strong business whose red-flag checks are complete and clear, it says:
+The fall is then compared with index funds for the stock's sector and the whole market. For a Strong business whose red-flag checks are complete and clear, and with no serious headline, it says:
 
 | What else fell | Message |
 |---|---|
@@ -98,7 +98,7 @@ The fall is then compared with index funds for the stock's sector and the whole 
 What to know before you rely on it:
 
 - "Just a dip" is a reason not to panic, not a reason to buy more. In a price test on 49 large companies from 2014 to 2021, a stock that dipped with the market was as likely to lag it over the next year as to beat it.
-- It compares prices, not news. Bad news about a company can look like a market dip if the whole market is falling too.
+- It compares prices only. Bad news about a company can look like a market dip if the whole market is falling too, so check the [headlines](#news).
 - If a stock falls 30% or more in a week, or rises 50% or more, it says "can't say", because that may be a bonus, split or demerger.
 - A free key covers 25 stocks a day, for personal, non-commercial use. With more stocks, the ones with the oldest prices go first.
 - Stock prices are from BSE, looked up by NSE symbol. A stock with a different symbol on BSE gets no dip check.
@@ -107,26 +107,39 @@ What to know before you rely on it:
 
 ## Red flags
 
-These count as red flags, from the last 12 months of filings:
+These count as red flags, from the last 12 months:
 
 - The chair, managing director, CEO, CFO, an independent director or the auditor resigned.
 - A filing under a heading for fraud, defaults, forensic audits, audit qualifications, late results, restated accounts, restructured debt or unpaid penalties. A payment default or forensic audit counts under any heading. For a bank, fraud filings are only listed, because they're mostly about borrowers.
 - NSE asked the company to explain a news report about a probe, raid, arrest, fraud, sacking or similar.
 - More than 25% of the promoters' shares are pledged or otherwise tied up.
+- RBI or SEBI took a serious step against the company, such as restricting its business, cancelling a licence or passing an interim order (see [News](#news)).
 
 "Worth a look" lists vaguer filings, such as orders, litigation, legal reviews and resignations with no name. They don't change the call.
 
-The rules only match words, so open the filing before you act. For example, a company that was the victim of a fraud is flagged too. They also miss news that NSE didn't ask the company about, and "Rumour Verification" filings, whose summaries rarely say what the rumour was.
+The rules only match words, so open the filing before you act. For example, a company that was the victim of a fraud is flagged too. They also miss "Rumour Verification" filings, whose summaries rarely say what the rumour was.
 
 "NOT CHECKED" lists what's missing:
 
 - No filings for 60 days, or for the latest 30, counts as a gap. A small company can really be that quiet, and a newly listed one has no older filings, so check its NSE page.
 - NSE's pledged-data file leaves out some companies. Look up "Pledged percentage" on Screener for those.
 
+## News
+
+**RBI press releases**, from the last 12 months. Fines are common and small, so they're only "Worth a look". Restrictions stay a red flag until RBI says it removed them, which it doesn't always announce. Releases that name no company in the title, such as "RBI cancels Certificate of Registration of 36 NBFCs", are missed.
+
+**SEBI orders.** SEBI's feed only holds about 5 days and its site blocks scripts from searching older orders, so these build up from the day you start. You can [search older ones by hand](https://www.sebi.gov.in/sebiweb/home/HomeAction.do?doListing=yes&sid=2&ssid=9&smid=0). An order "in the matter of" a company doesn't always mean it did something wrong.
+
+A similar name is only "Worth a look", because it may be a group company. Group companies with a different name are missed.
+
+**Headlines** from [BusinessLine](https://www.thehindubusinessline.com)'s companies, stock market, banking and IT pages, up to 30 days old. Ones that may be serious come first. They never change the call, because the words can't tell whether the company did something wrong or was the victim, but with one of them a dip no longer gets "Don't worry". BusinessLine allows personal, non-commercial use, and only the headline, date and link are kept.
+
+**Reddit.** Each stock has a link that searches r/IndianStockMarket. Reading posts automatically needs Reddit's approval first.
+
 ## Not built yet
 
 - Rules for NBFCs, insurers and other financial companies
-- Groww holdings, an automatic daily run with an email, RBI and SEBI announcements, news, Reddit
+- Groww holdings, an automatic daily run with an email, Reddit posts
 
 ## Tests
 

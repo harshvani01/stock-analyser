@@ -13,7 +13,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from analyser import __main__ as command
-from analyser import dips, prices, redflags
+from analyser import dips, names, news, prices, redflags
 from analyser.banks import BankFigures, read_banks
 from analyser.market import index_ratios, sector_ratio
 from analyser.scorecard import Result, hold_back, latest_due_quarter, rate
@@ -408,6 +408,7 @@ class DipTest(unittest.TestCase):
             ("Strong", "Fair", "market", flagged, "read the red flags below"),
             ("Strong", "Fair", "market", unfinished, "Finish the red-flag checks below"),
             ("Strong", "Fair", "sector", clean, "its whole sector is down"),
+            ("Strong", "Fair", "market with serious news", clean, "unless the serious news below says otherwise"),
             ("Strong", "Fair", "own", clean, "look into this before you buy more"),
             ("Strong", "Fair", "unclear", clean, "can't tell whether it's just a dip"),
             ("Strong", "Expensive", "", clean, "Good company, pricey stock."),
@@ -419,16 +420,131 @@ class DipTest(unittest.TestCase):
         for business, price, cause, check, expected in cases:
             with self.subTest(business=business, price=price, cause=cause, check=check):
                 result = Result(business, price, watch="No call" if business == "No call" else "")
+                cause, _, serious_news = cause.partition(" with ")
                 dip = dips.Dip("", cause, rally=0 if cause else 12)
-                text = " ".join(dips.message(make_company(), result, check, dip))
+                text = " ".join(dips.message(make_company(), result, check, dip, bool(serious_news)))
                 self.assertIn(expected, text)
                 self.assertEqual(bool(text), bool(expected))
                 self.assertEqual("don't worry" in text, expected == "Strong company, just a dip.")
 
 
+def rbi_page(*releases):
+    """RBI's list of (day, title), under the day each came out, after the form that asks for a year."""
+    rows = "".join(f'<td class="tableheader"><b>{day:%b %d, %Y}</b></td>'
+                   f"<a class='link2' href=BS_PressReleaseDisplay.aspx?prid={number}>{title}</a>"
+                   for number, (day, title) in enumerate(releases))
+    return f'<input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="abc" />{rows}'.encode()
+
+
+def feed(*stories):
+    """An RSS feed of (day, title), with BusinessLine's article numbers."""
+    items = "".join(f"<item><title>{title}</title><link>https://example.com/article{71_000_000 + number}.ece</link>"
+                    f"<pubDate>{day:%a, %d %b %Y} 10:00:00 +0530</pubDate></item>"
+                    for number, (day, title) in enumerate(stories))
+    return f"<rss><channel>{items}</channel></rss>".encode()
+
+
+class NewsTest(FolderTest):
+    def update(self, today=TODAY, **replies):
+        """Runs news.update with a reply, or an error, for each of rbi, sebi and businessline."""
+        asked = []
+
+        def fetch(url, form=None):
+            source = next(source for source in replies if source in url)
+            asked.append(source)
+            if isinstance(replies[source], Exception):
+                raise replies[source]
+            return replies[source]
+
+        with patch.object(news, "_fetch", fetch), contextlib.redirect_stdout(io.StringIO()):
+            return asked, news.update(self.folder, today)
+
+    def test_headline_has_to_be_about_this_company(self):
+        cases = [
+            ("HDFCBANK", "HDFC Bank Ltd", "HDFC Bank shares slip as sellers dominate", True),
+            ("HDFCBANK", "HDFC Bank Ltd", "HDFC Life names a new CEO", False),
+            ("SBIN", "State Bank of India", "SBI eyes ₹10,000-crore bond issue", True),
+            ("SBIN", "State Bank of India", "SBI Life names a new CEO", False),
+            ("BANKINDIA", "Bank of India", "Reserve Bank of India holds rates", False),
+            ("MARUTI", "Maruti Suzuki India Ltd", "Maruti Suzuki’s production at risk", True),
+            ("SAIL", "Steel Authority of India Ltd", "SAIL shares jump", True),
+            ("SAIL", "Steel Authority of India Ltd", "Sail through the next storm", False),
+        ]
+        for symbol, name, title, expected in cases:
+            with self.subTest(title=title, symbol=symbol):
+                self.assertEqual(names.in_headline(title, symbol, name), expected)
+
+    def test_only_serious_steps_against_this_company_are_red_flags(self):
+        action = "Supervisory Action against Demo Bank Limited under Section 35A of the Banking Regulation Act, 1949"
+        relaxed = "Action against Demo Bank Ltd., under section 35 A - Partial Relaxation"
+        cases = {  # titles, newest first
+            "restrictions": ([action], (1, 0)),
+            "restrictions, partly relaxed": ([relaxed, action], (1, 1)),
+            "restrictions, since removed": (["Removal of Supervisory Restrictions: Demo Bank Limited", action], (0, 2)),
+            "a routine fine": (["RBI imposes monetary penalty on Demo Bank Limited"], (0, 1)),
+            "another company with a longer name": ([action.replace("Bank", "Bank Securities")], (0, 0)),
+            "maybe a group company": (["RBI cancels the Licence of DemoBank Payments Limited"], (0, 1)),
+        }
+        for name, (titles, expected) in cases.items():
+            with self.subTest(name):
+                stories = [news.Story(TODAY - timedelta(days=i), title, "") for i, title in enumerate(titles)]
+                saved = {source: news.Saved() for source in news.KEEP} | {"RBI": news.Saved(stories)}
+                check = redflags.Check()
+                news.check_regulators(check, "DEMOBANK", "Demo Bank Ltd", saved, TODAY)
+                self.assertEqual((len(check.flags), len(check.look)), expected)
+
+    def test_what_could_not_be_downloaded_is_never_shown_as_checked(self):
+        cut_off = rbi_page((date(2026, 12, 20), "RBI imposes monetary penalty on Demo Limited"))
+        asked, problems = self.update(rbi=cut_off, sebi=OSError("offline"), businessline=feed((TODAY, "Demo wins order")))
+        self.assertEqual(len(problems), 2)
+        self.assertIn("isn't complete", problems[0])
+        saved = news.read_saved(self.folder, TODAY)
+        check = redflags.Check()
+        news.check_regulators(check, "DEMO", "Demo Ltd", saved, TODAY)
+        self.assertEqual(check.checked, ["RBI press releases: none saved, so they weren't checked",
+                                         "SEBI orders: none saved, so they weren't checked"])
+
+    def test_downloads_at_most_once_an_hour_and_reports_gaps(self):
+        def releases(year, *days):
+            return rbi_page(*((day, "Money Market Operations") for day in (date(year, 1, 2), *days)))
+
+        def covered(today):
+            check = redflags.Check()
+            news.check_regulators(check, "DEMO", "Demo Ltd", news.read_saved(self.folder, today), today)
+            return check.checked
+
+        first, next_day, later = date(2026, 12, 1), date(2026, 12, 2), date(2026, 12, 20)
+        for today, sebi_from, expected in (
+                (first, date(2026, 11, 26), "from 27 Nov 2026 to 01 Dec 2026, and only some from before that"),
+                (next_day, date(2026, 11, 27), "from 27 Nov 2026 to 02 Dec 2026, and only some from before that"),
+                (later, date(2026, 12, 15), "from 16 Dec 2026 to 20 Dec 2026, and only some from before that")):
+            with self.subTest(today):
+                replies = dict(rbi=releases(2026) if today != first else releases(2025, date(2026, 1, 2)),
+                               sebi=feed((sebi_from, "An order")), businessline=feed((sebi_from, "Demo wins order")))
+                asked, problems = self.update(today, **replies)
+                self.assertEqual((asked.count("rbi"), problems), (3 if today == first else 2, []))
+                self.assertEqual(self.update(today, **replies)[0], [])
+                self.assertEqual(covered(today), [
+                    f"RBI press releases from {today - news.LOOK_BACK:%d %b %Y} to {today:%d %b %Y}",
+                    f"SEBI orders {expected}"])
+        two_hours_ago = datetime.now().timestamp() - 7200
+        for path in self.folder.iterdir():
+            os.utime(path, (two_hours_ago,) * 2)
+        asked, _ = self.update(later, **replies)
+        self.assertEqual([asked.count(source) for source in ("rbi", "sebi", "businessline")], [2, 1, 4])
+
+    def test_old_story_with_a_new_date_is_dropped(self):
+        new = [news.Story(TODAY, "", f"https://example.com/article{71_000_000 + i}.ece") for i in range(5)]
+        old = news.Story(TODAY, "", "https://example.com/article65000000.ece")
+        self.assertEqual(news.drop_old([*new, old]), new)
+
+
 class CommandTest(NseFilesTest):
     def setUp(self):
         super().setUp()
+        patcher = patch.object(news, "_fetch", side_effect=OSError("offline"))
+        self.fetch_news = patcher.start()
+        self.addCleanup(patcher.stop)
         self.data, self.folder = self.folder, self.folder / "nse"
         for folder in (self.folder, self.data / "screener"):
             folder.mkdir()
@@ -466,6 +582,30 @@ class CommandTest(NseFilesTest):
                 shutil.rmtree(self.data / "prices", ignore_errors=True)
                 fetch.side_effect = [stock_reply(*stock), fund_reply(*market)]
                 output = self.run_command()
+                for text in expected:
+                    self.assertIn(text, output)
+
+    def test_news_can_warn_but_only_a_regulator_can_lower_the_call(self):
+        self.save_filings()
+        (self.data / "alphavantage_key.txt").write_text("MYKEY\n")
+        rbi = "Supervisory Action against Demo Limited under Section 45L of the Reserve Bank of India Act, 1934"
+        cases = {
+            "headline": ("Quiet week", "CBI probes Demo &amp;amp; two others", [
+                "unless the serious news below says otherwise", "If you're watching: Buy",
+                "Some recent headlines sound serious.", "CBI probes Demo & two others"]),
+            "regulator": (rbi, "Demo wins order", [
+                "read the red flags below", "If you're watching: Wait", "Lowered because of the red flags", "Demo wins order"]),
+        }
+        for name, (release, headline, expected) in cases.items():
+            with self.subTest(name), patch.object(prices, "_fetch") as fetch:
+                shutil.rmtree(self.data / "prices", ignore_errors=True)
+                shutil.rmtree(self.data / "news", ignore_errors=True)
+                fetch.side_effect = [stock_reply(97, 94, 90), fund_reply(98, 96, 95)]
+                self.fetch_news.side_effect = lambda url, form=None: (
+                    rbi_page((date(2025, 1, 2), ""), (date(2026, 1, 2), ""), (date(2026, 12, 1), release)) if "rbi" in url
+                    else feed((TODAY, headline)))
+                output = self.run_command()
+                self.assertNotIn("don't worry", output)
                 for text in expected:
                     self.assertIn(text, output)
 
