@@ -139,7 +139,8 @@ thead th {
   }
 }
 
-td small {
+td small,
+.choices small {
   margin-left: 0.5rem;
 }
 
@@ -280,4 +281,18 @@ button {
   font: inherit;
   font-weight: 600;
   cursor: pointer;
+}
+
+.choices {
+  padding: 0;
+  list-style: none;
+}
+
+.choices button {
+  width: 100%;
+  text-align: left;
+}
+
+.choices small {
+  font-weight: 400;
 }

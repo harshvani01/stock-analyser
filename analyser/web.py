@@ -15,16 +15,15 @@ from email.policy import HTTP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
-from . import banks, forum, market, news, pages, redflags, report, uploads
+from . import banks, companies, forum, market, news, pages, redflags, report, uploads
 from .__main__ import DEFAULT_DATA
 from .daily import DailyCheck
 from .files import save
 from .uploads import Mistake
 
 MAX_UPLOAD = 20_000_000  # bytes, for everything in one form
-MAX_MATCHES = 10  # companies to list when what you typed fits more than one
 STYLE = Path(__file__).with_name("style.css")
 HEADERS = {
     "Content-Type": "text/html; charset=utf-8",
@@ -112,11 +111,11 @@ class Site:
             case ["check"]:
                 place = "/?checking"
             case ["add"]:
-                stock = self._choose(typed, files)
-                if files:
-                    uploads.save_all(self.data, files, stock)
-                report.add_stock(self.data, stock.symbol, stock.name)
-                place = f"{pages.stock_url(stock.symbol)}?checking"
+                company = self._choose(typed)
+                if not company:
+                    return f"/add?{urlencode({'company': typed['company']})}"
+                report.add_stock(self.data, company.symbol, company.name)
+                place = f"{pages.stock_url(company.symbol)}?checking"
             case ["stock", symbol, "files"]:
                 stock = self._tracked(symbol)
                 uploads.save_all(self.data, files, stock)
@@ -156,6 +155,10 @@ class Site:
     def _show(self, parts, query, problem, typed):
         """A form's own address shows the page it's on, so reloading after a mistake works."""
         match parts:
+            case ["add"] if query.get("company", [""])[0]:
+                text, listed = query["company"][0], companies.read(self.data)
+                found = [company for _, company in companies.search(text, listed)]
+                return pages.choices(text, found, listed, problem, typed)
             case ["" | "add" | "check"]:
                 return self._home(problem, typed)
             case ["stock", symbol] | ["stock", symbol, "files" | "bank" | "thread" | "remove"]:
@@ -173,7 +176,7 @@ class Site:
             [(stock, latest.get(stock.symbol)) for stock in stocks],
             report.changes(self.data, date.today() - timedelta(days=7)),
             [symbol for symbol in report.past_symbols(self.data) if symbol not in tracked],
-            self._names(), self.check.last, self.check.busy, problem, typed)
+            companies.read(self.data), self.check.last, self.check.busy, problem, typed)
 
     def _stock(self, symbol, day, problem, typed):
         stock = next((stock for stock in report.read_stocks(self.data) if stock.symbol == symbol), None)
@@ -206,40 +209,27 @@ class Site:
             date.fromtimestamp(listed.stat().st_mtime) if listed.exists() else None,
             max((day for day, _ in pledges.values()), default=None), saved, problem)
 
-    def _names(self):
-        try:
-            return market.company_names(self.data / "nse")
-        except Exception:  # the home page says what's wrong with it
-            return {}
-
     def _tracked(self, symbol):
         for stock in report.read_stocks(self.data):
             if stock.symbol == symbol.upper():
                 return stock
         raise NotFound
 
-    def _choose(self, typed, files):
-        """The report.Stock to add. What was typed can be a symbol, or part of a name in the Nifty 500 list."""
-        text, name, names = typed.get("stock", ""), typed.get("name", ""), self._names()
-        symbol = text.upper()
-        if text and not name and symbol not in names:
-            matches = {other: full for other, full in names.items() if text.lower() in f"{other} {full}".lower()}
-            if len(matches) == 1:
-                symbol, = matches
-            elif matches:
-                listed = ", ".join(f"{other} ({full})" for other, full in list(matches.items())[:MAX_MATCHES])
-                more = f" and {len(matches) - MAX_MATCHES} more" if len(matches) > MAX_MATCHES else ""
-                raise Mistake(f"Type the symbol of the one you mean: {listed}{more}. "
-                              "If it's none of these, type its company name too.")
+    def _choose(self, typed):
+        """The companies.Company to add, or None if you have to say which one you mean."""
+        listed = companies.read(self.data)
+        if "symbol" not in typed:
+            if not typed.get("company"):
+                raise Mistake("Type a company's name or its NSE symbol first.")
+            return companies.choose(typed["company"], listed)
+        symbol = typed["symbol"].upper()
         if not re.fullmatch(r"[A-Z0-9][A-Z0-9&-]{0,19}", symbol):
-            raise Mistake(f"\u201c{text}\u201d isn't an NSE symbol. They look like HDFCBANK or M&M, with no spaces.")
-        tracked = {stock.symbol: stock for stock in report.read_stocks(self.data)}
-        stock = tracked.get(symbol) or report.Stock(symbol, names.get(symbol, ""), None)
-        if name:
-            stock = stock._replace(name=name)
-        if not stock.name and not stock.export and not any(uploads.is_workbook(content) for _, content in files):
+            raise Mistake(f"\u201c{typed['symbol']}\u201d isn't an NSE symbol. "
+                          "They look like HDFCBANK or M&M, with no spaces.")
+        name = next((company.name for company in listed if company.symbol == symbol), typed.get("name"))
+        if not name:
             raise Mistake(f"Type the company's name too. News and announcements say that, not {symbol}.")
-        return stock
+        return companies.Company(symbol, name)
 
 
 class _Handler(BaseHTTPRequestHandler):

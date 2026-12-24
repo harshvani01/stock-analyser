@@ -4,14 +4,15 @@
 """
 from datetime import date, datetime
 from html import escape
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
-from . import forum
+from . import companies, forum
 from .daily import CHECK_HOUR
 
 EMPTY = {"input", "link", "meta"}  # elements that have no closing tag
 GOOD = {"Strong", "Cheap", "Buy", "Hold, OK to add"}
 BAD = {"Weak", "Expensive", "Avoid", "Consider selling"}
+MAX_CHOICES = 10  # companies to list when what you typed fits more than one
 BUSY = "Checking your stocks now. Reload this page in a moment to see the new results. "
 
 ALPHA_VANTAGE = "https://www.alphavantage.co/support/#api-key"
@@ -69,12 +70,13 @@ def _field(label, hint=None, **attributes):
     return tag("label", label, tag("input", **attributes), hint and tag("small", hint))
 
 
-def _files_field(hint=None):
-    return _field("Files", hint, type="file", name="files", multiple="", accept=".xlsx,.csv")
+def _files_field():
+    return _field("Files", type="file", name="files", multiple="", accept=".xlsx,.csv")
 
 
-def _form(action, *fields, button):
-    return tag("form", *fields, tag("button", button), action=action, method="post", enctype="multipart/form-data")
+def _form(action, *fields, button=None):
+    return tag("form", *fields, button and tag("button", button), action=action, method="post",
+               enctype="multipart/form-data")
 
 
 def _page(title, *parts, refresh=None):
@@ -88,8 +90,8 @@ def _page(title, *parts, refresh=None):
                tag("header", tag("a", "Stock analyser", href="/"), tag("a", "Settings", href="/settings")),
                tag("main", tag("h1", title), [part for part in parts if part]),
                tag("footer", "For your own research, not investment advice. Announcements are from RBI and SEBI, "
-                             "headlines from BusinessLine, prices from Alpha Vantage and mfapi.in, and what "
-                             "investors say from ValuePickr."))
+                             "headlines from BusinessLine, prices from Alpha Vantage and mfapi.in, what investors say "
+                             "from ValuePickr, and company names from FinanceDatabase."))
     return "<!doctype html>\n" + tag("html", head, body, lang="en")
 
 
@@ -129,10 +131,10 @@ def _results(first_title, rows):
     return tag("div", tag("table", head, tag("tbody", lines)), class_="wide")
 
 
-def home(rows, changes, stopped, known, last, busy, problem, typed):
+def home(rows, changes, stopped, listed, last, busy, problem, typed):
     """`rows` are (report.Stock, its latest Report or None). `stopped` are the symbols you no longer track.
 
-    `known` is {symbol: company name} from NSE's list, and `last` comes from daily.DailyCheck.
+    `listed` has every companies.Company, and `last` comes from daily.DailyCheck.
     """
     stocks = [([tag("a", result.name if result else stock.name or stock.symbol, href=stock_url(stock.symbol)),
                 tag("small", stock.symbol),
@@ -145,7 +147,7 @@ def home(rows, changes, stopped, known, last, busy, problem, typed):
         rows and _status(last, busy),
         _results("Stock", stocks) if rows else tag("p", "You aren't tracking any stocks yet. Add the first one below."),
         rows and [tag("h2", "Changes in the last 7 days"), _changes(changes)],
-        _add_form(known, typed),
+        _add_form("Add a stock", listed, typed.get("company")),
         stopped and tag("p", "No longer tracked: ",
                         [[", " if i else None, tag("a", symbol, href=stock_url(symbol))]
                          for i, symbol in enumerate(stopped)]))
@@ -173,16 +175,43 @@ def _changes(changes):
                    f": {text}"] for result, text in changes])
 
 
-def _add_form(known, typed):
-    return tag("section", tag("h2", "Add a stock"), _form(
-        "/add",
-        _field("NSE symbol or company name" if known else "NSE symbol", None if known else "Like HDFCBANK.",
-               name="stock", value=typed.get("stock"), list="companies", autocomplete="off", required=""),
-        _field("Company name", "Only needed if it isn't in NSE's Nifty 500 list." if known else
-               "Like HDFC Bank. It's used to find news about the company.", name="name", value=typed.get("name")),
-        _files_field("Its Screener export and NSE filings, if you have them. You can add them later."),
-        button="Add"),
-        tag("datalist", [tag("option", name, value=symbol) for symbol, name in known.items()], id="companies"))
+def _add_form(title, listed, text):
+    """The suggestions have no label of their own, because Firefox would show only that, without the symbol."""
+    return tag("section", tag("h2", title),
+               _form("/add", _field("Company name or NSE symbol", name="company", value=text, list="companies",
+                                    required=""), button="Add"),
+               tag("datalist", [tag("option", value=companies.label(company)) for company in listed], id="companies"))
+
+
+def choices(text, found, listed, problem, typed):
+    """Asks which company `text` means. `found` has the ones that are like it, the best first."""
+    if len(found) > 1:
+        title, about = "Which company is it?", f"These are the closest to \u201c{text}\u201d. Pick one to add it."
+    elif found:
+        title, about = "Is it this one?", f"This is the closest to \u201c{text}\u201d. Pick it to add it."
+    else:
+        title, about = "No company found", (f"None has a name like \u201c{text}\u201d. Check the spelling, or type "
+                                            "only part of it.")
+    more = len(found) - MAX_CHOICES
+    buttons = [tag("button", company.name, " ", tag(
+        "small", company.symbol, company.former and f", formerly {', '.join(company.former)}"),
+        name="company", value=companies.label(company)) for company in found[:MAX_CHOICES]]
+    return _page(
+        title,
+        _problem(problem),
+        tag("p", about),
+        found and _form("/add", tag("ul", [tag("li", button) for button in buttons], class_="choices")),
+        tag("p", f"And {more} more. Type more of the name to find the others.") if more > 0 else None,
+        _add_form("Try another name", listed, text),
+        tag("details", tag("summary", "Add it by hand"),
+            tag("p", "If a company was listed only recently, it may not be known here yet."),
+            _form(f"/add?{urlencode({'company': text})}",
+                  _field("NSE symbol", "Like HDFCBANK.", name="symbol", value=typed.get("symbol"), required="",
+                         autocomplete="off"),
+                  _field("Company name", "In full, like HDFC Bank Limited. News and announcements are found by it.",
+                         name="name", value=typed.get("name"), autocomplete="off"),
+                  button="Add"),
+            open="" if problem or not found else None))
 
 
 def stock(symbol, item, result, found, thread, history, bank, busy, problem, typed):
@@ -327,8 +356,8 @@ def settings(has_key, index_day, list_day, pledge_day, saved, problem):
     files = (
         ("Index figures", "P/E and P/B of each sector", index_day, "Every month", _outside("All Reports", ALL_REPORTS),
          "Daily Snapshot (csv)"),
-        ("Nifty 500 list", "Company names and sectors", list_day, "Twice a year", _outside("Nifty 500 page", NIFTY_500),
-         "Download List of Nifty 500 Stocks (.csv)"),
+        ("Nifty 500 list", "Which sector each stock is in", list_day, "Twice a year",
+         _outside("Nifty 500 page", NIFTY_500), "Download List of Nifty 500 Stocks (.csv)"),
         ("Pledged shares", "Whether promoters have pledged their shares", pledge_day, "Every 3 months",
          _outside("Pledged Data", PLEDGED_DATA), "Download (.csv)"))
     titles = ("File", "What it's for", "Saved", "Get a new one", "Where")

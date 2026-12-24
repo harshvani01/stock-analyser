@@ -14,7 +14,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from analyser import __main__ as command
-from analyser import dips, forum, names, news, prices, redflags, report
+from analyser import companies, dips, forum, names, news, prices, redflags, report
 from analyser.banks import BankFigures, read_banks
 from analyser.market import index_ratios, sector_ratio
 from analyser.scorecard import Result, hold_back, latest_due_quarter, rate
@@ -716,11 +716,78 @@ class ForumTest(FolderTest):
                 forum.choose(self.folder, "RAYMOND", address)
 
 
+class CompanyTest(FolderTest):
+    def test_a_clear_name_is_enough_and_the_rest_is_a_choice(self):
+        listed = [companies.Company(*row) for row in (
+            ("HDFCBANK", "HDFC Bank Limited"), ("SBIN", "State Bank of India"),
+            ("ETERNAL", "Eternal Limited", ("ZOMATO", "Zomato Limited")),
+            ("HDFCLIFE", "HDFC Life Insurance Company Limited"), ("ASIANPAINT", "Asian Paints Limited"),
+            ("ABCAPITAL", "Aditya Birla Capital Limited"), ("ABCIND", "ABC Industries (India) Limited"),
+            ("MONTEIL", "Monteil Limited", ("LAL", "Lorenzini Apparels Limited")), ("LAL", "Lal Limited"),
+            ("JINDALSTEL", "Jindal Steel Limited", ("Jindal Steel & Power Limited",)),
+            ("INDHOTEL", "The Indian Hotels Company Limited"), ("TENNIND", "Tenneco Clean Air India Limited"),
+            ("ITC", "ITC Limited"), ("ITCHOTELS", "ITC Hotels Limited"))]
+        for typed, chosen, found in (
+                ("hdfcbank", "HDFCBANK", ["HDFCBANK"]), ("The HDFC Bank Ltd.", "HDFCBANK", ["HDFCBANK"]),
+                ("asain paints", "ASIANPAINT", ["ASIANPAINT"]), ("asain pants", None, ["ASIANPAINT"]),
+                ("sbi bank", "SBIN", ["SBIN"]), ("taj hotels", "INDHOTEL", ["INDHOTEL"]),  # a brand
+                ("zomato", "ETERNAL", ["ETERNAL"]), ("lorenzini", "MONTEIL", ["MONTEIL"]),  # old names
+                ("LAL", None, ["LAL", "MONTEIL"]),  # one company's symbol now, and another's before
+                ("ITC Limited (ITC)", "ITC", ["ITC", "ITCHOTELS"]),  # one of the page's suggestions
+                ("jindal steel and power", "JINDALSTEL", ["JINDALSTEL"]),
+                ("jindal power", None, ["JINDALSTEL"]), ("air india", None, ["TENNIND"]),  # those are other companies
+                ("HDFC", None, ["HDFCBANK", "HDFCLIFE"]), ("hfdc", None, ["HDFCBANK", "HDFCLIFE"]),
+                ("hdfc securities", None, ["HDFCBANK", "HDFCLIFE"]), ("ABC Ltd", None, ["ABCIND", "ABCAPITAL"]),
+                ("new co", None, []), ("Ltd", None, []), ("", None, [])):
+            with self.subTest(typed):
+                best = companies.choose(typed, listed)
+                self.assertEqual(best and best.symbol, chosen)
+                self.assertEqual([company.symbol for _, company in companies.search(typed, listed)], found)
+
+    def test_list_has_ordinary_shares_with_their_old_names(self):
+        text = io.StringIO()
+        csv.writer(text).writerows([
+            ("symbol", "name", "isin", "market_cap", "delisted"),
+            ("SMALL.NS", "Small Limited", "INE001A01011", "Small Cap", "False"),
+            ("ESCORTS.NS", "Escorts Limited", "INE042A01014", "Mid Cap", "False"),
+            ("ETERNAL.NS", "Eternal Limited", "INE758T01015", "Large Cap", "False"),
+            ("GOLDFUND.NS", "Gold Fund", "INF204KB17I5", "", "False"),
+            ("ZOMATO.NS", "Zomato Limited", "INE758T01015", "", "True"),
+            ("GONE.NS", "Gone Limited", "INE002A01018", "", "True")])
+        self.assertEqual(companies.parse([text.getvalue().encode()]), [
+            ("ETERNAL", "Eternal Limited", ("ZOMATO", "Zomato Limited")),
+            ("ESCORTS", "Escorts Kubota Limited", ("Escorts Limited",)),  # the source has its old name
+            ("SMALL", "Small Limited", ())])
+
+    def test_list_is_renewed_weekly_and_a_failure_keeps_the_old_one(self):
+        shipped, saved = self.folder / "companies.csv", self.folder / "data" / "companies.csv"
+        shipped.write_text(f"# Made on {TODAY - timedelta(days=7)}\nsymbol,name,former\nOLD,Old Limited,\n")
+        files = [f"symbol,name,isin,market_cap,delisted\n{symbol}.NS,A Limited,INE001A01011,,False\n".encode()
+                 for symbol in ("NEW", "TOO")]
+
+        def update(day, replies, fewest=2):
+            with (patch.object(companies, "SHIPPED", shipped), patch.object(companies, "FEWEST", fewest),
+                  patch.object(companies, "_fetch", side_effect=replies) as fetch,
+                  contextlib.redirect_stdout(io.StringIO())):
+                companies.update(saved.parent, day)
+                return [company.symbol for company in companies.read(saved.parent)], fetch.called
+
+        self.assertEqual(update(TODAY - timedelta(days=1), files), (["OLD"], False))
+        self.assertEqual(update(TODAY, OSError("offline")), (["OLD"], True))
+        self.assertEqual(update(TODAY, [b"<html>Not found</html>"] * 2), (["OLD"], True))
+        self.assertEqual(update(TODAY, files, fewest=3), (["OLD"], True))
+        self.assertEqual(update(TODAY, files), (["NEW", "TOO"], True))
+        self.assertEqual(update(TODAY + timedelta(days=6), files), (["NEW", "TOO"], False))
+        saved.write_text("")
+        self.assertEqual(update(TODAY + timedelta(days=6), OSError("offline")), (["OLD"], True))
+
+
 class CommandTest(NseFilesTest):
     def setUp(self):
         super().setUp()
-        patchers = [patch.object(module, "_fetch", side_effect=OSError("offline")) for module in (news, forum)]
-        self.fetch_news, _ = [patcher.start() for patcher in patchers]
+        patchers = [patch.object(module, "_fetch", side_effect=OSError("offline"))
+                    for module in (news, forum, companies)]
+        self.fetch_news, *_ = [patcher.start() for patcher in patchers]
         for patcher in patchers:
             self.addCleanup(patcher.stop)
         self.data, self.folder = self.folder, self.folder / "nse"

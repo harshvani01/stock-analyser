@@ -3,16 +3,19 @@ import functools
 import re
 import unicodedata
 
-# NSE symbol -> other names that newspapers use. The symbol and the company's own name are always looked for.
+# NSE symbol -> other names that people use. The symbol and the company's own name are always looked for.
 ALIASES = {
     "ABBOTINDIA": ["Abbott"],
     "AMBUJACEM": ["Ambuja"],
+    "AWL": ["Adani Wilmar"],
     "BANKBARODA": ["BoB"],
     "BANKINDIA": ["BoI"],
     "BHARTIARTL": ["Airtel"],
     "CHOLAFIN": ["Chola", "Cholamandalam"],
     "COLPAL": ["Colgate"],
     "DIVISLAB": ["Divi's", "Divi's Labs"],
+    "EICHERMOT": ["Royal Enfield"],
+    "EIHOTEL": ["Oberoi Hotels"],
     "ETERNAL": ["Zomato", "Blinkit"],
     "EXIDEIND": ["Exide"],
     "FORTIS": ["Fortis Hospitals"],
@@ -20,18 +23,25 @@ ALIASES = {
     "HEROMOTOCO": ["Hero Moto", "Hero Motor"],
     "HINDPETRO": ["HPCL"],
     "HINDUNILVR": ["HUL"],
-    "ICICIPRULI": ["ICICI Pru Life"],
+    "HONASA": ["Honasa", "Mamaearth"],
+    "ICICILIFE": ["ICICI Pru Life", "ICICI Prudential Life"],
+    "IDEA": ["Vi"],
     "IDFCFIRSTB": ["IDFC"],
-    "INDHOTEL": ["IHCL"],
+    "INDHOTEL": ["IHCL", "Taj Hotels"],
+    "IOC": ["IOCL"],
+    "JPL": ["Reliance Jio"],
+    "JUBLFOOD": ["Domino's"],
     "KPITTECH": ["KPIT"],
     "LICHSGFIN": ["LIC Housing", "LIC HFL"],
     "LICI": ["LIC"],
     "LT": ["L&T"],
+    "LTM": ["LTIMindtree"],
     "M&MFIN": ["M&M Finance", "M&M Financial", "Mahindra Finance"],
     "MAZDOCK": ["Mazagon Dock"],
     "NATIONALUM": ["Nalco"],
-    "NESTLEIND": ["Nestle"],
-    "PIDILITIND": ["Pidilite"],
+    "NESTLEIND": ["Nestle", "Maggi"],
+    "PAGEIND": ["Jockey"],
+    "PIDILITIND": ["Pidilite", "Fevicol"],
     "POLICYBZR": ["Policybazaar"],
     "PVRINOX": ["PVR"],
     "RELIANCE": ["RIL"],
@@ -40,9 +50,11 @@ ALIASES = {
     "SOBHA": ["Sobha Developers"],
     "SONACOMS": ["Sona Comstar"],
     "SWIGGY": ["Instamart"],
+    "TITAN": ["Titan", "Tanishq"],
     "TMCV": ["Tata Motors"],
     "TMPV": ["Tata Motors", "JLR"],
     "TORNTPHARM": ["Torrent Pharma"],
+    "TRENT": ["Westside", "Zudio"],
     "ULTRACEMCO": ["UltraTech"],
     "ZYDUSLIFE": ["Zydus"],
 }
@@ -183,7 +195,7 @@ def _stem(word):
 
 
 def search_terms(symbol, name):
-    """What people call the company, for searching somewhere else."""
+    """What people call the company, for searching somewhere else. ALIASES are used instead of the symbol."""
     nicknames = [term for term in ALIASES.get(symbol, [symbol]) if term.lower() not in ORDINARY]
     return list(dict.fromkeys([_shortened(_words(name)), *nicknames]))
 

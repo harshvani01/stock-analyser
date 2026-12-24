@@ -1,5 +1,4 @@
 import contextlib
-import csv
 import html
 import io
 import json
@@ -8,7 +7,7 @@ import zipfile
 from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
-from analyser import daily, forum, news, report, web
+from analyser import companies, daily, forum, news, report, web
 
 from .test_analyser import EXPORT, TODAY, NseFilesTest, make_company, write_export
 
@@ -32,8 +31,12 @@ class WebTest(NseFilesTest):
 
     def setUp(self):
         super().setUp()
-        for patcher in (patch.object(news, "_fetch", side_effect=OSError("offline")),
-                        patch.object(forum, "_fetch", side_effect=OSError("offline")),
+        listed = self.folder / "companies.csv"
+        listed.write_text(f"# Made on {TODAY}\nsymbol,name,former\nHDFCBANK,HDFC Bank Limited,\n"
+                          "HDFCLIFE,HDFC Life Insurance Company Limited,\nETERNAL,Eternal Limited,Zomato Limited\n")
+        offline = [patch.object(module, "_fetch", side_effect=OSError("offline"))
+                   for module in (news, forum, companies)]
+        for patcher in (*offline, patch.object(companies, "SHIPPED", listed),
                         patch.object(web, "date", Clock), patch.object(daily, "date", Clock)):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -48,8 +51,9 @@ class WebTest(NseFilesTest):
         status, sent, content = self.site.respond(method, target, headers, form(fields or {}, files or {}))
         return status, sent.get("Location") or content.decode()
 
-    def add(self, stock, name="", **files):
-        return self.request("POST", "/add", {"stock": stock, "name": name}, files)
+    def add(self, symbol, name):
+        """By hand, because it isn't a real company."""
+        return self.request("POST", "/add", {"symbol": symbol, "name": name})
 
     def run_check(self):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -70,12 +74,12 @@ class WebTest(NseFilesTest):
         export = path.read_bytes()
         self.save_filings(("Resignation", "Resignation of Mr B as Chairman of the company"))
         filings = (self.folder / "filings.csv").read_bytes()
-        fields = {"stock": "good&co", "name": ""}
-        added = self.request("POST", "/add", fields, {"Demo.xlsx": export})
-        self.assertEqual(added, (303, "/stock/GOOD%26CO?checking"))
+        for symbol, address, files in (
+                ("good&co", "/stock/GOOD%26CO", {"Demo.xlsx": export}), ("BAD", "/stock/BAD", {"Demo.xlsx": export}),
+                ("DEMO", "/stock/DEMO", {"CF-AN-equities.csv": filings})):
+            self.assertEqual(self.add(symbol, "Demo & Co"), (303, f"{address}?checking"))
+            self.assertEqual(self.request("POST", f"{address}/files", files=files), (303, f"{address}?checking"))
         self.assertEqual((self.data / "screener" / "GOOD&CO.xlsx").read_bytes(), export)
-        self.request("POST", "/add", {"stock": "BAD"}, {"Demo.xlsx": export})
-        self.request("POST", "/add", {"stock": "DEMO", "name": "Demo & Co"}, {"CF-AN-equities.csv": filings})
 
         def parse(path):
             if path.stem == "BAD":
@@ -92,7 +96,7 @@ class WebTest(NseFilesTest):
     def test_text_from_outside_cannot_add_markup(self):
         self.add("DEMO", "<script>alert(1)</script>")
         self.run_check()
-        pages = [self.request("GET", target)[1] for target in ("/", "/stock/DEMO")]
+        pages = [self.request("GET", target)[1] for target in ("/", "/stock/DEMO", "/add?company=%3Cscript%3E")]
         pages.append(self.add("<script>", "")[1])
         for page in pages:
             self.assertNotIn("<script", page)
@@ -134,36 +138,48 @@ class WebTest(NseFilesTest):
                     headers["Origin"] = origin
                 self.assertEqual(self.request(method, target, headers=headers)[0], expected)
 
-    def test_finds_a_stock_by_symbol_or_part_of_its_name(self):
-        with io.StringIO() as text:
-            csv.writer(text).writerows([
-                ("Company Name", "Industry", "Symbol", "Series", "ISIN Code"),
-                ("HDFC Bank Ltd.", "Financial Services", "HDFCBANK", "EQ", "INE040A01034"),
-                ("HDFC Life Insurance Company Ltd.", "Financial Services", "HDFCLIFE", "EQ", "INE795G01014"),
-                ("Infosys Ltd.", "Information Technology", "INFY", "EQ", "INE009A01021")])
-            listed = text.getvalue().encode()
-        target, files = "/settings/files", {"ind_nifty500list (1).csv": listed}
-        self.assertEqual(self.request("POST", target, files=files), (303, "/settings?saved"))
-        for stock, name, status, expected in (
-                ("infy", "", 303, "/stock/INFY?"), ("Infosys", "", 303, "/stock/INFY?"),
-                ("hdfc", "", 400, "HDFCBANK (HDFC Bank Ltd.), HDFCLIFE (HDFC Life Insurance Company Ltd.)"),
-                ("new co", "", 400, "isn't an NSE symbol"), ("NEWCO", "", 400, "Type the company's name too"),
-                ("NEWCO", "New Co", 303, "/stock/NEWCO?")):
-            with self.subTest(stock=stock, name=name):
-                answer = self.add(stock, name)
+    def test_asks_which_company_you_mean(self):
+        status, target = self.request("POST", "/add", {"company": "HDFC"})
+        self.assertEqual((status, target), (303, "/add?company=HDFC"))
+        page = self.page(target)
+        for text in ("Which company is it?", 'value="HDFC Bank Limited (HDFCBANK)">HDFC Bank Limited',
+                     'value="HDFC Life Insurance Company Limited (HDFCLIFE)">HDFC Life Insurance Company Limited'):
+            self.assertIn(text, page)
+        self.assertEqual(list(self.data.iterdir()), [])
+        for typed, address in (("HDFC Bank Limited (HDFCBANK)", "/stock/HDFCBANK"), ("zomato", "/stock/ETERNAL")):
+            self.assertEqual(self.request("POST", "/add", {"company": typed}), (303, f"{address}?checking"))
+        self.assertEqual([stock.name for stock in report.read_stocks(self.data)],
+                         ["Eternal Limited", "HDFC Bank Limited"])
+
+    def test_a_company_it_does_not_know_can_be_added_by_hand(self):
+        target = self.request("POST", "/add", {"company": "New Co"})[1]
+        for text in ("No company found", '<details open="">'):
+            self.assertIn(text, self.page(target))
+        for symbol, name, status, expected in (
+                ("new co", "New Co", 400, "isn't an NSE symbol"), ("NEWCO", "", 400, "Type the company's name too"),
+                ("newco", "New Co", 303, "/stock/NEWCO?checking"),
+                ("hdfcbank", "HDFC", 303, "/stock/HDFCBANK?checking")):
+            with self.subTest(symbol=symbol, name=name):
+                answer = self.request("POST", target, {"symbol": symbol, "name": name})
                 self.assertEqual(answer[0], status)
                 self.assertIn(expected, html.unescape(answer[1]))
+        self.assertEqual([stock.name for stock in report.read_stocks(self.data)], ["HDFC Bank Limited", "New Co"])
+
+    def test_the_full_name_replaces_a_short_one(self):
+        """News about a company is found by its name, so "HDFC" isn't good enough."""
+        report.add_stock(self.data, "HDFCBANK", "HDFC")
+        self.run_check()
+        self.assertIn("<h1>HDFC Bank Limited</h1>", self.page("/stock/HDFCBANK"))
 
     def test_nothing_is_saved_if_one_file_is_wrong(self):
-        self.save_filings()
-        self.save_pledges()
-        good = (self.folder / "pledged.csv").read_bytes()
-        fields, wrong = {"stock": "DEMO", "name": "Demo & Co"}, "\u0915\u0902\u092a\u0928\u0940.csv"  # a Hindi name
-        status, page = self.request("POST", "/add", fields, {"pledged.csv": good, wrong: b"Date,Close\n1 Jan,100\n"})
+        good = {"ind_nifty500list (1).csv": b"Company Name,Industry,Symbol\nDemo & Co Ltd.,Power,DEMO\n"}
+        wrong = "\u0915\u0902\u092a\u0928\u0940.csv"  # a Hindi name
+        status, page = self.request("POST", "/settings/files", files=good | {wrong: b"Date,Close\n1 Jan,100\n"})
         self.assertEqual(status, 400)
         self.assertIn(f"{wrong} isn't one of the NSE files", html.unescape(page))
-        self.assertIn('value="Demo &amp; Co"', page)  # what you typed is still there
         self.assertEqual(list(self.data.iterdir()), [])
+        self.assertEqual(self.request("POST", "/settings/files", files=good), (303, "/settings?saved"))
+        self.assertTrue((self.data / "nse" / "ind_nifty500list.csv").exists())
 
     def test_shows_what_changed_and_keeps_past_results(self):
         self.add("DEMO", "Demo & Co")

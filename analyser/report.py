@@ -12,7 +12,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import NamedTuple
 
-from . import dips, forum, market, news, prices, redflags, scorecard
+from . import companies, dips, forum, market, news, prices, redflags, scorecard
 from .banks import read_banks
 from .files import save
 from .screener import parse_export
@@ -22,7 +22,7 @@ MAX_INDEX_AGE = timedelta(days=30)
 
 class Stock(NamedTuple):
     symbol: str
-    name: str  # as typed when it was added, or ""
+    name: str  # from when it was added, or ""
     export: Path | None
 
 
@@ -174,7 +174,8 @@ def check_all(data, today):
     """Downloads what's new, checks every stock and saves the results. Returns an Outcome."""
     stocks = read_stocks(data)
     industries, index_day, ratios, warnings = _read_nse(data / "nse", today)
-    names = market.company_names(data / "nse") if industries else {}
+    companies.update(data, today)
+    names = {company.symbol: company.name for company in companies.read(data)}
     filings, pledges, skipped = redflags.read_saved(data / "nse")
     warnings += skipped
     try:

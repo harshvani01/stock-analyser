@@ -36,7 +36,7 @@ It then keeps everything in `data\`, which git ignores, so your key and Screener
 
 ## Use
 
-1. Add a stock by its NSE symbol and company name. Once you've uploaded the Nifty 500 list, either is enough. [News](#news) from RBI, SEBI and BusinessLine and [what investors say](#what-investors-say) work straight away.
+1. Type a company's name or NSE symbol, then pick a suggestion or press **Add**. If several fit, it asks [which one you mean](#finding-a-company). [News](#news) from RBI, SEBI and BusinessLine and [what investors say](#what-investors-say) work straight away.
 2. Upload the files below for the rest. You download them yourself, because NSE's terms ban automated downloads and Screener has no API.
 3. For a bank, also type in its [latest ratios](#banks).
 4. For daily prices and the [dip check](#dips), get a free [Alpha Vantage key](https://www.alphavantage.co/support/#api-key) and save it in **Settings**.
@@ -47,11 +47,19 @@ It then keeps everything in `data\`, which git ignores, so your key and Screener
 | NSE filings | [Red flags](#red-flags) | [Announcements](https://www.nse.in/companies-listing/corporate-filings-announcements): pick **Equity**, type the company, choose **1Y**, then **Download (.csv)** | The stock's page | Every month |
 | Pledged shares | [Red flags](#red-flags) | [Pledged Data](https://www.nse.in/companies-listing/corporate-filings-pledged-data): **Download (.csv)** | Settings | Every 3 months |
 | Index figures | P/E and P/B of each sector | [All Reports](https://www.nse.in/all-reports): **Daily Snapshot (csv)** | Settings | Every month |
-| Nifty 500 list | Company names and sectors | [Nifty 500 page](https://www.nse.in/static/products-services/indices-nifty500-index): **Download List of Nifty 500 Stocks (.csv)** | Settings | Twice a year |
+| Nifty 500 list | The sector of each stock | [Nifty 500 page](https://www.nse.in/static/products-services/indices-nifty500-index): **Download List of Nifty 500 Stocks (.csv)** | Settings | Twice a year |
 
 An outdated Screener export gives "No call". Old filings or pledged shares leave the red-flag checks incomplete, which lowers a "Buy".
 
 Your stocks are checked whenever you add something, and every morning at 8:00, when the previous trading day's stock and fund prices are both out. If it was off at 8:00, it checks them a minute after it starts. SEBI's and BusinessLine's feeds only go back a few days, so leaving it off for longer leaves holes in the [news](#news).
+
+## Finding a company
+
+You don't need the exact name. Small spelling mistakes, old names and well-known brands work too: "asain paints" finds Asian Paints, "zomato" finds Eternal and "royal enfield" finds Eicher Motors. If it isn't clear which company you mean, it shows the closest ones to pick from. "hdfc", for example, could be HDFC Bank, HDFC Life or HDFC AMC.
+
+- It only knows companies listed on NSE, and a new one may be missing at first. You can add that by hand on the page that says it wasn't found.
+- The names come from [FinanceDatabase](https://github.com/JerBouma/FinanceDatabase), under the MIT licence. A copy comes with the program, and it downloads a newer one every week.
+- FinanceDatabase often keeps a company's old name after it changes. RBI and SEBI announcements are matched by the full name, so if a stock shows an old one, add the new one to `RENAMED` in `analyser\companies.py`. Missing brands go in `ALIASES` in `analyser\names.py`.
 
 ## Banks
 
@@ -176,3 +184,9 @@ uv run --python 3.12 --no-project python -m unittest
 Each push to `main` builds the image on GitHub, runs the tests inside it, checks that the page opens, and publishes it as `ghcr.io/harshvani01/stock-analyser:latest`. If a step fails, the published image stays as it was. Each image is also tagged with its full commit ID, so you can go back to an older one.
 
 To build it yourself, run `docker build -t stock-analyser .`
+
+To update the list of companies that comes with the program, run this and commit `analyser\companies.csv`:
+
+```
+uv run --python 3.12 --no-project python -m analyser.companies
+```

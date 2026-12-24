@@ -52,7 +52,7 @@ def _nse_name(name, content):
         path.write_bytes(content)
         try:
             if index_file:
-                usable = market.index_ratios(path.parent)[1] or market.company_names(path.parent)
+                usable = market.index_ratios(path.parent)[1] or market.industries(path.parent)
                 new_name = path.name
             else:
                 filings, pledges = redflags.read_file(path)
