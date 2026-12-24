@@ -1,4 +1,5 @@
 """Is a title about this company? Change the lists below if a stock's news is missed or isn't really about it."""
+import functools
 import re
 import unicodedata
 
@@ -14,22 +15,29 @@ ALIASES = {
     "DIVISLAB": ["Divi's", "Divi's Labs"],
     "ETERNAL": ["Zomato", "Blinkit"],
     "EXIDEIND": ["Exide"],
+    "FORTIS": ["Fortis Hospitals"],
     "GODREJCP": ["GCPL"],
+    "HEROMOTOCO": ["Hero Moto", "Hero Motor"],
+    "HINDPETRO": ["HPCL"],
     "HINDUNILVR": ["HUL"],
     "ICICIPRULI": ["ICICI Pru Life"],
     "IDFCFIRSTB": ["IDFC"],
     "INDHOTEL": ["IHCL"],
+    "KPITTECH": ["KPIT"],
     "LICHSGFIN": ["LIC Housing", "LIC HFL"],
     "LICI": ["LIC"],
     "LT": ["L&T"],
     "M&MFIN": ["M&M Finance", "M&M Financial", "Mahindra Finance"],
     "MAZDOCK": ["Mazagon Dock"],
+    "NATIONALUM": ["Nalco"],
     "NESTLEIND": ["Nestle"],
     "PIDILITIND": ["Pidilite"],
     "POLICYBZR": ["Policybazaar"],
+    "PVRINOX": ["PVR"],
     "RELIANCE": ["RIL"],
     "SBICARD": ["SBI Cards"],
     "SBIN": ["SBI"],
+    "SOBHA": ["Sobha Developers"],
     "SONACOMS": ["Sona Comstar"],
     "SWIGGY": ["Instamart"],
     "TMCV": ["Tata Motors"],
@@ -55,8 +63,9 @@ AFTER = {"aluminium", "amc", "anil", "biotech", "capital", "card", "cards", "com
          "technology", "wellness"}
 
 # Headlines leave these off the end of a name: "Maruti Suzuki" is Maruti Suzuki India Ltd.
-ENDINGS = {"company", "corporation", "enterprise", "enterprises", "general", "india", "industries", "institute",
-           "insurance", "laboratories", "mobility", "products", "services", "solutions", "technologies"}
+ENDINGS = {"chemicals", "co", "company", "corp", "corporation", "enterprise", "enterprises", "general", "india",
+           "industries", "institute", "insurance", "laboratories", "mobility", "products", "services", "solutions",
+           "technologies", "technology"}
 TOO_GENERAL = {"central bank", "general insurance", "life insurance"}  # what that would leave of some names
 
 LEGAL = {"limited", "ltd"}
@@ -64,6 +73,11 @@ SMALL = {"&", "a", "against", "and", "at", "by", "for", "from", "in", "of", "on"
          "with"}
 WORD = re.compile(r"[^\W_]+(?:['’][^\W_]+)?|&")
 BREAK = re.compile(r"[,;:|–—\"“”]| - ")  # a name never runs across one of these
+THREAD_BREAK = re.compile(r"[,;:|–—\"“”~()?!/]|\.\.+|\s-|-\s")
+
+# Many companies' names start with these, so two of them together don't point to one company: "Aditya Birla".
+GENERAL = {"aditya", "bank", "bharat", "birla", "central", "energy", "general", "hindustan", "india", "indian",
+           "insurance", "life", "national", "new", "oil", "power", "railway", "state", "union", "united"}
 
 
 def in_headline(title, symbol, name):
@@ -99,6 +113,73 @@ def in_official_title(title, name):
         if not _is_name(part[start - 1]) and (after.lower() in LEGAL or len(words) > 1 and not _is_name(after)):
             return True
     return False
+
+
+def thread_rank(title, symbol, name):
+    """How well a forum thread's title fits the company: the lower the better, or None if it's about something else.
+
+    These titles start with the name, like "HDFC Bank Ltd - we understand your world". The title in a thread's web
+    address works too, but has no capitals or punctuation, so it's only a first guess.
+    """
+    words = [word for word in _words(name) if _stem(word)]
+    names = {_spell(words): 0}
+    for text in (_shortened(words), symbol, *ALIASES.get(symbol, ())):
+        names.setdefault(_spell(WORD.findall(text)), 1)
+    for count in range(2, len(words)):
+        first = _spell(words[:count])
+        if len(first) > 4 and not GENERAL.issuperset(word.lower() for word in words[:count]):
+            names.setdefault(first, 2)
+
+    ranks = []
+    for number, part in enumerate(THREAD_BREAK.split(title)):
+        words = re.findall(WORD.pattern + "|-", part)
+        for start in range(min(4, len(words))):  # "Curious case of Coal India"
+            for end in range(start + 1, len(words) + 1):
+                kind = names.get(_spell(words[start:end]))
+                if kind is None or not _stem(words[start]) or not _stem(words[end - 1]):  # like "the"
+                    continue
+                rank = _judge(words, start, end, kind, title.islower())
+                if rank is not None and (number == 0 or start == 0 == rank):
+                    ranks.append(rank + (3 if start else 0))
+    return min(ranks, default=None)
+
+
+def _judge(words, start, end, kind, guess):
+    """`thread_rank` for a name found at words[start:end]. Often the next words show that it's another company."""
+    alone = words[start].lower() if end - start == 1 else ""
+    ordinary = not ORDINARY.isdisjoint({alone, alone.removesuffix("s")})  # "ideas" too
+    if start and (words[start - 1].lower() in BEFORE or ordinary):
+        return None
+    after = [word.lower() for word in words[end:end + 4]]
+    if not after or after[0] in LEGAL | {"-"}:
+        if kind == 2:  # "Mahindra & Mahindra Ltd" isn't Mahindra & Mahindra Financial Services
+            return None if after else 2
+        return 0
+    if LEGAL.intersection(after):  # "Trident Techlabs Limited" isn't Trident
+        return None
+    rank = 1 if alone and kind == 0 else kind
+    if guess:
+        return rank + (after[0] in AFTER)
+    if after[0] in AFTER or rank and _is_name(words[end]) and words[end].isalpha():  # not "Swiggy Q4 results"
+        return None
+    if alone in SHARES_ONLY or ordinary and not words[start].isupper():
+        return None
+    return rank
+
+
+def _spell(words):
+    return "".join(map(_stem, words))
+
+
+@functools.lru_cache(maxsize=None)
+def _stem(word):
+    """The same for "Organic" and "Organics", "Technology" and "Technologies", "Pharma" and "Pharmaceuticals"."""
+    key = _key(word).replace("z", "s")
+    if key in {"and", "of", "the"}:
+        return ""
+    if len(key) < 4 or key == "banks":
+        return key
+    return re.sub(r"(?<=pharma)ceuticals?$|(?<=lab)orator(?:y|ies)$|(?:ie|y)?s?$", "", key, count=1)
 
 
 def search_terms(symbol, name):

@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta
 from http.client import HTTPException
 from typing import NamedTuple
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 from . import names
@@ -68,7 +68,7 @@ class News:
     other: list = field(default_factory=list)
     more: int = 0  # how many weren't listed
     covered: str = ""
-    reddit: str = ""  # a link to search it by hand
+    further: list = field(default_factory=list)  # Items: links to look it up elsewhere by hand
 
 
 def _load(folder, source, today):
@@ -86,9 +86,6 @@ def _load(folder, source, today):
 def read_saved(folder, today):
     """{source: Saved}"""
     return {source: _load(folder, source, today) for source in KEEP}
-
-
-
 
 
 def _add(saved, stories, period):
@@ -232,7 +229,19 @@ def find(symbol, name, saved, today):
         group = news.serious if SERIOUS_HEADLINE.search(story.title) else news.other
         group.append(Item(f"{story.day:%d %b %Y}: {story.title}", story.link))
     news.covered = _covered("BusinessLine headlines", paper, today - KEEP["BusinessLine"])
-    query = " OR ".join(f'"{term}"' for term in names.search_terms(symbol, name))
-    news.reddit = "https://www.reddit.com/r/IndianStockMarket/search/?" + urlencode(
-        {"q": query, "restrict_sr": 1, "sort": "new"})
+    news.further = _further(symbol, name)
     return news
+
+
+def _further(symbol, name):
+    """Sites that don't let programs read them, or only for money. You can still open them yourself."""
+    query = " OR ".join(f'"{term}"' for term in names.search_terms(symbol, name))
+    google = "https://news.google.com/search?" + urlencode({"q": query, "hl": "en-IN", "gl": "IN", "ceid": "IN:en"})
+    reddit = "https://www.reddit.com/r/IndianStockMarket/search/?" + urlencode(
+        {"q": query, "restrict_sr": 1, "sort": "new"})
+    screener = f"https://www.screener.in/company/{quote(symbol, safe='')}/"
+    return [Item("More news, on Google News", google),
+            Item("What people say on Reddit, in r/IndianStockMarket", reddit),
+            Item("How it compares with its rivals, on Screener", f"{screener}#peers"),
+            Item("Who owns it, and who has been buying or selling, on Screener", f"{screener}#shareholding"),
+            Item("Its annual reports and earnings calls, on Screener", f"{screener}#documents")]

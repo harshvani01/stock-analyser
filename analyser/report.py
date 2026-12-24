@@ -1,7 +1,7 @@
 """Checks every stock you track, for the command line and the web page.
 
 Each day's results are kept in data/results. Headlines aren't, because BusinessLine doesn't allow storing its news for
-long, so they're looked up again whenever a result is shown.
+long, so they're looked up again whenever a result is shown. Forum posts aren't either: only the newest are kept.
 """
 import csv
 import io
@@ -12,7 +12,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import NamedTuple
 
-from . import dips, market, news, prices, redflags, scorecard
+from . import dips, forum, market, news, prices, redflags, scorecard
 from .banks import read_banks
 from .files import save
 from .screener import parse_export
@@ -92,6 +92,7 @@ def remove_stock(data, symbol):
     for stock in read_stocks(data):
         if stock.symbol == symbol and stock.export:
             stock.export.unlink()
+    forum.forget(data / "forum", symbol)
     _save_names(data, {other: name for other, name in _read_names(data).items() if other != symbol})
 
 
@@ -233,4 +234,5 @@ def check_all(data, today):
             serious_news=serious_news, notes=result.notes)
         save(data / "results" / symbol / f"{today}.json", json.dumps(vars(report), ensure_ascii=False, indent=1))
         reports.append(report)
+    failed += forum.update(data / "forum", {report.symbol: report.name for report in reports}, today)
     return Outcome(reports, index_day, warnings, failed)

@@ -17,7 +17,7 @@ from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import banks, market, news, pages, redflags, report, uploads
+from . import banks, forum, market, news, pages, redflags, report, uploads
 from .__main__ import DEFAULT_DATA
 from .daily import DailyCheck
 from .files import save
@@ -129,6 +129,13 @@ class Site:
                 except ValueError as error:
                     raise Mistake(f"Those figures weren't saved: {error}.") from None
                 place = f"{pages.stock_url(stock.symbol)}?checking"
+            case ["stock", symbol, "thread"]:
+                stock = self._tracked(symbol)
+                try:
+                    forum.choose(self.data / "forum", stock.symbol, typed.get("address", ""))
+                except ValueError as error:
+                    raise Mistake(f"That isn't the address of a ValuePickr thread: {error}.") from None
+                place = f"{pages.stock_url(stock.symbol)}?checking"
             case ["stock", symbol, "remove"]:
                 report.remove_stock(self.data, self._tracked(symbol).symbol)
                 return "/"
@@ -151,7 +158,7 @@ class Site:
         match parts:
             case ["" | "add" | "check"]:
                 return self._home(problem, typed)
-            case ["stock", symbol] | ["stock", symbol, "files" | "bank" | "remove"]:
+            case ["stock", symbol] | ["stock", symbol, "files" | "bank" | "thread" | "remove"]:
                 return self._stock(symbol.upper(), query.get("day", [None])[0], problem, typed)
             case ["settings"] | ["settings", "key" | "files"]:
                 return self._settings("saved" in query, problem)
@@ -184,7 +191,8 @@ class Site:
             bank = banks.read_banks(self.data / "banks.csv").get(symbol)
         except (OSError, ValueError):  # the home page says what's wrong with it
             bank = None
-        return pages.stock(symbol, stock, shown, found, history, bank, self.check.busy, problem, typed)
+        thread = forum.find(self.data / "forum", symbol)
+        return pages.stock(symbol, stock, shown, found, thread, history, bank, self.check.busy, problem, typed)
 
     def _settings(self, saved, problem):
         folder = self.data / "nse"

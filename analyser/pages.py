@@ -6,6 +6,7 @@ from datetime import date, datetime
 from html import escape
 from urllib.parse import quote
 
+from . import forum
 from .daily import CHECK_HOUR
 
 EMPTY = {"input", "link", "meta"}  # elements that have no closing tag
@@ -87,7 +88,8 @@ def _page(title, *parts, refresh=None):
                tag("header", tag("a", "Stock analyser", href="/"), tag("a", "Settings", href="/settings")),
                tag("main", tag("h1", title), [part for part in parts if part]),
                tag("footer", "For your own research, not investment advice. Announcements are from RBI and SEBI, "
-                             "headlines from BusinessLine, and prices from Alpha Vantage and mfapi.in."))
+                             "headlines from BusinessLine, prices from Alpha Vantage and mfapi.in, and what "
+                             "investors say from ValuePickr."))
     return "<!doctype html>\n" + tag("html", head, body, lang="en")
 
 
@@ -99,8 +101,9 @@ def checking():
     """Loads itself again every 3 seconds, until the check is done."""
     return _page(
         "Checking your stocks",
-        tag("p", "Getting the latest announcements, headlines and prices. It usually takes less than a minute. "
-                 "This page then shows the results by itself."), refresh=3)
+        tag("p", "Getting the latest announcements, headlines, prices and forum posts. The first time this can take a "
+                 "few minutes, and after that usually less than one. This page then shows the results by itself."),
+        refresh=3)
 
 
 def _problem(text):
@@ -182,10 +185,11 @@ def _add_form(known, typed):
         tag("datalist", [tag("option", name, value=symbol) for symbol, name in known.items()], id="companies"))
 
 
-def stock(symbol, item, result, found, history, bank, busy, problem, typed):
+def stock(symbol, item, result, found, thread, history, bank, busy, problem, typed):
     """`item` is its report.Stock, or None if you've stopped tracking it. `history` has every Report, newest first.
 
-    `found` comes from news.find, or is None if `result` isn't the latest. `bank` is its banks.BankFigures, if any.
+    `found` comes from news.find, or is None if `result` isn't the latest. `thread` comes from forum.find, and `bank`
+    is its banks.BankFigures, if any.
     """
     past = result and result.day != history[0].day
     editable = item and not past
@@ -201,7 +205,8 @@ def stock(symbol, item, result, found, history, bank, busy, problem, typed):
         not item and tag("p", "You've stopped tracking this stock. To start again, ",
                          tag("a", "add it", href="/"), ".", class_="notice"),
         files if editable and not item.export else None,
-        _result(result, found) if result else tag("p", "It hasn't been checked yet."),
+        _result(result, found, editable and _opinions(symbol, thread, typed)) if result else
+        tag("p", "It hasn't been checked yet."),
         history and [tag("h2", "Past results"), tag("div", _results("Day", [
             (tag("a", _day(old.day), href=stock_url(symbol, old.day)), old) for old in history]), class_="history")],
         files if editable and item.export else None,
@@ -211,7 +216,7 @@ def stock(symbol, item, result, found, history, bank, busy, problem, typed):
                          _form(f"{stock_url(symbol)}/remove", button=f"Stop tracking {symbol}")))
 
 
-def _result(result, found):
+def _result(result, found, opinions):
     calls = (("If you own it", result.own), ("If you're watching", result.watch), ("Business", result.business),
              ("Price", result.price or "Unknown"))
     details = [*result.areas, *((name, "", detail) for name, detail in (
@@ -231,6 +236,8 @@ def _result(result, found):
         tag("p", "None found so far, but the checks aren't complete." if result.unchecked else "None found."),
         [tag("h2", "Worth a look"), _linked(result.look)] if result.look else None,
         _news(found),
+        opinions or None,
+        found and [tag("h2", "Look further"), _linked((item.text, item.link) for item in found.further)],
         tag("h2", "What was checked"),
         _list(result.checked) if result.checked else None,
         [tag("h3", "Not checked"), _list(result.unchecked)] if result.unchecked else None]
@@ -238,7 +245,7 @@ def _result(result, found):
 
 def _news(found):
     if not found:
-        return [tag("h2", "News"), tag("p", "Headlines aren't kept with past results.")]
+        return [tag("h2", "News"), tag("p", "Headlines and forum posts aren't kept with past results.")]
     return [
         tag("h2", "News"),
         [tag("h3", "May be serious"), _linked((item.text, item.link) for item in found.serious),
@@ -246,7 +253,35 @@ def _news(found):
         _linked((item.text, item.link) for item in found.other) if found.other else None,
         tag("p", f"And {found.more} more.") if found.more else None,
         None if found.serious or found.other else tag("p", "No headline names it."),
-        tag("p", _outside("Search Reddit for it", found.reddit), ". ", f"{found.covered}.", class_="muted")]
+        tag("p", f"{found.covered}.", class_="muted")]
+
+
+def _opinions(symbol, thread, typed):
+    """`thread` is a forum.Thread, or None if the forum hasn't been checked for this stock yet."""
+    title = tag("h2", "What investors say")
+    if not thread:
+        return [title, tag("p", "Its thread on ValuePickr, a forum for long-term investors, hasn't been read yet.")]
+    return [
+        title,
+        tag("p", _outside(thread.title, thread.link), " on ValuePickr, a forum for long-term investors. ",
+            thread.activity) if thread.title else
+        tag("p", "No thread about it was found on ValuePickr, a forum for long-term investors."),
+        [_list([_outside(f"{_day(day)}, {author}", link), f"{_likes(likes)}: {text}"]
+               for day, author, likes, text, link in thread.posts),
+         tag("p", "These are opinions, not facts, and they never change the call. They're shortened from posts by "
+                  "ValuePickr's members, shared under ", _outside("CC BY-NC-SA 3.0", forum.LICENCE), ".",
+             class_="muted")] if thread.posts else None,
+        tag("details", tag("summary", "Wrong thread?" if thread.title else "Know its thread?"),
+            tag("p", "Find the right one with ",
+                _outside("ValuePickr's search", forum.search_link(symbol, thread.company)), " and paste its address "
+                "here. Leave this empty to have it found by the company's name."),
+            _form(f"{stock_url(symbol)}/thread", _field("Address of the thread", name="address", autocomplete="off",
+                                                        value=typed.get("address")), button="Save"),
+            open="" if "address" in typed else None)]
+
+
+def _likes(count):
+    return f" ({count} like{'' if count == 1 else 's'})" if count else ""
 
 
 def _files(symbol, item):

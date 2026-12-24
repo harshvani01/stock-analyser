@@ -1,8 +1,8 @@
 # Stock analyser
 
-Personal, long-term research on NSE stocks. It rates a company's fundamentals, looks for red flags in its filings and in RBI and SEBI announcements, lists recent headlines, and tells you whether a fall in the price looks like just a dip.
+Personal, long-term research on NSE stocks. It rates a company's fundamentals, looks for red flags in its filings and in RBI and SEBI announcements, lists recent headlines and what other investors say, and tells you whether a fall in the price looks like just a dip.
 
-It's a web page that runs on your own computer. It checks your stocks every morning and keeps the past results.
+It's a web page that runs on your own computer. It checks your stocks every morning and keeps the past results. Everything it uses is free.
 
 ## Run it
 
@@ -24,7 +24,7 @@ docker rm -f stocks
 - The page has no login. Keep the `127.0.0.1` part, which stops other computers from opening it.
 - It starts again whenever Docker does. With Podman on Windows or a Mac, run `podman machine start` and `podman start stocks` after restarting your computer.
 - `docker exec stocks python -m analyser --data /data` checks your stocks and prints the results in the terminal.
-- Run your own copy instead of sharing one. Screener, Alpha Vantage and BusinessLine only allow personal use.
+- Run your own copy instead of sharing one. Screener, Alpha Vantage and BusinessLine only allow personal use, and ValuePickr's posts can't be used to make money.
 
 To run it without a container, install [uv](https://docs.astral.sh/uv/) and run this from this folder:
 
@@ -36,7 +36,7 @@ It then keeps everything in `data\`, which git ignores, so your key and Screener
 
 ## Use
 
-1. Add a stock by its NSE symbol and company name. Once you've uploaded the Nifty 500 list, either is enough. [News](#news) from RBI, SEBI and BusinessLine works straight away.
+1. Add a stock by its NSE symbol and company name. Once you've uploaded the Nifty 500 list, either is enough. [News](#news) from RBI, SEBI and BusinessLine and [what investors say](#what-investors-say) work straight away.
 2. Upload the files below for the rest. You download them yourself, because NSE's terms ban automated downloads and Screener has no API.
 3. For a bank, also type in its [latest ratios](#banks).
 4. For daily prices and the [dip check](#dips), get a free [Alpha Vantage key](https://www.alphavantage.co/support/#api-key) and save it in **Settings**.
@@ -144,12 +144,20 @@ A similar name is only "Worth a look", because it may be a group company. Group 
 
 **Headlines** from [BusinessLine](https://www.thehindubusinessline.com)'s companies, stock market, banking and IT pages, up to 30 days old. Ones that may be serious come first. They never change the call, because the words can't tell whether the company did something wrong or was the victim, but with one of them a dip no longer gets "Don't worry". BusinessLine allows personal, non-commercial use, and only the headline, date and link are kept.
 
-**Reddit.** Each stock has a link that searches r/IndianStockMarket. Reading posts automatically needs Reddit's approval first.
+## What investors say
+
+Each stock's page has the newest posts about it from [ValuePickr](https://forum.valuepickr.com), a public forum for long-term Indian investors. You don't need an account. It shows up to three posts from the last year, leaves out very short ones, and says how busy the thread is compared with usual. They're opinions, so they never change the call.
+
+The thread is found by the company's name. If it's the wrong one, open **Wrong thread?** on the stock's page and paste the right address. Most large companies have a thread, but many are quiet for weeks, and a few, such as State Bank of India and ONGC, have none.
+
+Members share their posts under [CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/), which asks for credit and bans commercial use.
+
+Reddit's posts aren't shown, because Reddit has to approve each program that reads them. **Look further** links to a search of r/IndianStockMarket instead, along with Google News and the company's rivals, owners and annual reports on Screener.
 
 ## Not built yet
 
 - Rules for NBFCs, insurers and other financial companies
-- Groww holdings, a morning email, Reddit posts
+- Groww holdings and a morning email
 
 ## Tests and publishing
 

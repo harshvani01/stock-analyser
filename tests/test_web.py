@@ -8,7 +8,7 @@ import zipfile
 from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
-from analyser import daily, news, report, web
+from analyser import daily, forum, news, report, web
 
 from .test_analyser import EXPORT, TODAY, NseFilesTest, make_company, write_export
 
@@ -33,6 +33,7 @@ class WebTest(NseFilesTest):
     def setUp(self):
         super().setUp()
         for patcher in (patch.object(news, "_fetch", side_effect=OSError("offline")),
+                        patch.object(forum, "_fetch", side_effect=OSError("offline")),
                         patch.object(web, "date", Clock), patch.object(daily, "date", Clock)):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -96,6 +97,27 @@ class WebTest(NseFilesTest):
         for page in pages:
             self.assertNotIn("<script", page)
             self.assertIn("&lt;script&gt;", page)
+
+    def test_shows_what_investors_say_and_takes_another_thread(self):
+        self.add("DEMO", "Demo & Co")
+        self.run_check()
+        self.assertIn("hasn't been read yet", self.page("/stock/DEMO"))
+        saved = forum.Thread("Demo & Co", number="7", title="Demo <b>& Co</b>", activity="1 post this month.",
+                             posts=[["2026-12-20", "a<i>", 1, "I'm <script>holding</script>", f"{forum.SITE}/t/7/3"]])
+        (self.data / "forum" / "threads").mkdir(parents=True)
+        (self.data / "forum" / "threads" / "DEMO.json").write_text(json.dumps(vars(saved)))
+        page = self.request("GET", "/stock/DEMO")[1]
+        for text in ("Demo &lt;b&gt;&amp; Co&lt;/b&gt;", "20 Dec 2026, a&lt;i&gt;", "(1 like): I&#x27;m &lt;script&gt;",
+                     f'href="{forum.SITE}/t/7/3"', "never change the call", "Wrong thread?"):
+            self.assertIn(text, page)
+
+        status, page = self.request("POST", "/stock/DEMO/thread", {"address": "my <thread>"})
+        self.assertEqual(status, 400)
+        self.assertIn("That isn't the address of a ValuePickr thread", html.unescape(page))
+        self.assertIn('value="my &lt;thread&gt;"', page)
+        answer = self.request("POST", "/stock/DEMO/thread", {"address": f"{forum.SITE}/t/demo/12"})
+        self.assertEqual(answer, (303, "/stock/DEMO?checking"))
+        self.assertEqual(json.loads((self.data / "forum" / "chosen.json").read_text()), {"DEMO": "12"})
 
     def test_other_websites_cannot_use_it(self):
         here, there = "http://localhost:8000", "https://example.com"

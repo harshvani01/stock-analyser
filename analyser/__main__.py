@@ -4,7 +4,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from . import news, report
+from . import forum, news, report
 
 DEFAULT_DATA = Path(__file__).resolve().parent.parent / "data"
 
@@ -44,11 +44,23 @@ def format_news(found):
         lines.append(f"    and {found.more} more")
     if not lines:
         lines = ["  News: no headline names it"]
-    return [*lines, f"    ({found.covered})", "  Search Reddit", f"    {found.reddit}"]
+    return [*lines, f"    ({found.covered})"]
 
 
-def format_report(result, found):
-    """`result` is a report.Report, and `found` what news.find returned for it."""
+def format_opinions(thread):
+    """`thread` is a forum.Thread, or None if the forum hasn't been checked for this stock yet."""
+    if not thread or not thread.title:
+        return ["  What investors say: " + ("no thread about it was found on ValuePickr" if thread else
+                                            "its thread on ValuePickr hasn't been read yet")]
+    lines = [f"  What investors say on ValuePickr: {thread.title}", f"    {thread.link}", f"    {thread.activity}"]
+    if thread.posts:
+        lines += [*_format_items((f"{day}, {author}: {text}", link) for day, author, _, text, link in thread.posts),
+                  "    (Opinions, not facts, and they never change the call. Shared under CC BY-NC-SA 3.0)"]
+    return lines
+
+
+def format_report(result, found, thread):
+    """`result` is a report.Report, `found` what news.find returned for it, and `thread` what forum.find did."""
     lines = [f"{result.symbol}: {result.name}", *(f"  {line}" for line in result.message)]
     if result.business != "Not rated":
         lines.append(f"  Business: {result.business.upper()}   Price: {(result.price or 'unknown').upper()}")
@@ -62,7 +74,8 @@ def format_report(result, found):
         lines.append(f"    {'Price':<19}{result.price_detail}")
     if result.dip:
         lines.append(f"    {'Dip':<19}{result.dip}")
-    lines += [*format_checks(result), *format_news(found)]
+    lines += [*format_checks(result), *format_news(found), *format_opinions(thread),
+              "  Look further", *_format_items((item.text, item.link) for item in found.further)]
     lines += [f"  Note: {note}" for note in result.notes]
     return "\n".join(lines)
 
@@ -83,7 +96,8 @@ def main():
     print("\n".join([*outcome.warnings, *outcome.failed]) + "\n")
     saved_news = news.read_saved(args.data / "news", today)
     for result in outcome.reports:
-        print(format_report(result, news.find(result.symbol, result.name, saved_news, today)) + "\n")
+        print(format_report(result, news.find(result.symbol, result.name, saved_news, today),
+                            forum.find(args.data / "forum", result.symbol)) + "\n")
     return 0
 
 

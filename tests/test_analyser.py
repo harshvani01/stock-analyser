@@ -13,7 +13,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from analyser import __main__ as command
-from analyser import dips, names, news, prices, redflags, report
+from analyser import dips, forum, names, news, prices, redflags, report
 from analyser.banks import BankFigures, read_banks
 from analyser.market import index_ratios, sector_ratio
 from analyser.scorecard import Result, hold_back, latest_due_quarter, rate
@@ -539,12 +539,128 @@ class NewsTest(FolderTest):
         self.assertEqual(news.drop_old([*new, old]), new)
 
 
+def thread(number, title, *posts):
+    """What ValuePickr sends for a thread with these (day, HTML) posts, oldest first."""
+    def time(day):
+        return f"{day}T06:30:00.000Z"
+
+    return json.dumps({
+        "id": number, "title": title, "posts_count": len(posts),
+        "created_at": time(posts[0][0]), "last_posted_at": time(posts[-1][0]),
+        "timeline_lookup": [[position, (TODAY - day).days] for position, (day, _) in enumerate(posts, 1)],
+        "post_stream": {"posts": [
+            {"post_number": position, "post_type": 1, "hidden": False, "username": f"member{position}",
+             "created_at": time(day), "cooked": text, "actions_summary": [{"id": 2, "count": position}]}
+            for position, (day, text) in enumerate(posts, 1)]}}).encode()
+
+
+def thread_list(*threads):
+    """ValuePickr's list of (number, title in its web address, day of the last post)."""
+    return "".join(f"<url><loc>{forum.SITE}/t/{title}/{number}</loc>\n<lastmod>{day}T06:30:00Z</lastmod></url>"
+                   for number, title, day in threads).encode()
+
+
+class ForumTest(FolderTest):
+    VIEW = "The order book covers three years of sales and margins are improving, so I keep adding on every fall. "
+
+    def update(self, replies, today=TODAY, stocks=None):
+        """Runs forum.update with `replies` by path. Returns what was asked for, and the problems."""
+        asked = []
+
+        def fetch(path):
+            asked.append(path)
+            if isinstance(reply := replies[path], Exception):
+                raise reply
+            return reply
+
+        with patch.object(forum, "_fetch", fetch), contextlib.redirect_stdout(io.StringIO()):
+            return asked, forum.update(self.folder, stocks or {"RAYMOND": "Raymond Ltd"}, today)
+
+    def test_thread_has_to_be_about_this_company(self):
+        cases = [
+            ("HDFCBANK", "HDFC Bank Ltd", "HDFC Bank Ltd - we understand your world", True),
+            ("HDFCBANK", "HDFC Bank Ltd", "CSB BANK - will it become next HDFC Bank?", False),
+            ("COALINDIA", "Coal India Ltd", "Curious Case of Coal India", True),
+            ("BSE", "BSE Ltd", "Bombay Stock Exchange (BSE Ltd): Bet on Financialization?", True),
+            ("TRIDENT", "Trident Ltd", "TRIDENT - World’s Largest Integrated Textile Manufacturer", True),
+            ("PNB", "Punjab National Bank", "PNB Gilts an opportunity in queue..?", False),
+            ("M&M", "Mahindra & Mahindra Ltd", "Mahindra Logistics", False),
+            ("LICI", "Life Insurance Corporation of India", "LIC Hosuing Finance-After the Scam", False),
+        ]
+        for symbol, name, title, expected in cases:
+            with self.subTest(title=title, symbol=symbol):
+                self.assertEqual(names.thread_rank(title, symbol, name) is not None, expected)
+
+    def test_wrong_guesses_are_remembered_and_nothing_is_read_twice(self):
+        yesterday, tomorrow = TODAY - timedelta(days=1), TODAY + timedelta(days=1)
+        lifestyle, raymond = "/t/1/999999.json", "/t/2/999999.json"
+        replies = {
+            forum.ALL_THREADS: thread_list((1, "raymond-lifestyle-core-business-demerged", TODAY),
+                                           (2, "raymond-the-complete-man", yesterday),
+                                           (3, "nmdc-value-or-cyclical", TODAY)),
+            forum.RECENT_THREADS: thread_list((1, "raymond-lifestyle-core-business-demerged", tomorrow)),
+            lifestyle: thread(1, "Raymond Lifestyle - Core business Demerged", (TODAY, self.VIEW)),
+            raymond: thread(2, "Raymond - The Complete Man", (yesterday, self.VIEW))}
+        self.assertEqual(self.update(replies), ([forum.ALL_THREADS, lifestyle, raymond], []))
+        self.assertEqual(forum.find(self.folder, "RAYMOND").title, "Raymond - The Complete Man")
+        self.assertEqual(self.update(replies), ([], []))
+        self.assertEqual(self.update(replies, tomorrow), ([forum.RECENT_THREADS], []))
+        replies[forum.RECENT_THREADS] = thread_list((2, "raymond-the-complete-man", tomorrow))
+        self.assertEqual(self.update(replies, tomorrow + timedelta(days=1)), ([forum.RECENT_THREADS, raymond], []))
+
+    def test_only_recent_posts_that_say_something_are_shown(self):
+        quoted = '<aside class="quote"><blockquote><p>Sell it all.</p></blockquote></aside>'
+        replies = {forum.ALL_THREADS: thread_list((2, "raymond-the-complete-man", TODAY)), "/t/2/999999.json": thread(
+            2, "Raymond - The Complete Man",
+            (TODAY - timedelta(days=500), f"<p>Too old. {self.VIEW}</p>"),
+            (TODAY - timedelta(days=40), f"<p>{'Buy. ' * 80}</p>"),
+            (TODAY - timedelta(days=3), "<p>Thanks for sharing!</p>"),
+            (TODAY, f"{quoted}<p>I disagree. {self.VIEW}</p>\n<table><tr><td>42</td></tr></table>"))}
+        self.update(replies)
+        found = forum.find(self.folder, "RAYMOND")
+        self.assertEqual(found.activity,
+                         "2 posts in the 30 days to 23 Dec 2026, against less than one a month over the last year.")
+        (_, author, likes, newest, link), (*_, older, _) = found.posts
+        self.assertEqual((author, likes, link), ("member4", 4, f"{forum.SITE}/t/2/4"))
+        self.assertEqual(newest, f"I disagree. {self.VIEW}".strip())
+        self.assertLessEqual(len(older), forum.MAX_LENGTH)
+        self.assertTrue(older.endswith("Buy…"), older)
+
+    def test_a_failure_keeps_the_saved_posts_and_the_other_stocks(self):
+        stocks = {"RAYMOND": "Raymond Ltd", "NMDC": "NMDC Ltd"}
+        replies = {
+            forum.ALL_THREADS: thread_list((2, "raymond-the-complete-man", TODAY),
+                                           (3, "nmdc-value-or-cyclical", TODAY)),
+            "/t/2/999999.json": b"{}", "/t/3/999999.json": thread(3, "NMDC-Value or Cyclical?", (TODAY, self.VIEW))}
+        _, problems = self.update(replies, stocks=stocks)
+        self.assertEqual((len(problems), len(forum.find(self.folder, "NMDC").posts)), (1, 1))
+        self.assertIn("RAYMOND", problems[0])
+        _, problems = self.update({forum.RECENT_THREADS: OSError("offline")}, TODAY + timedelta(days=1), stocks)
+        self.assertEqual((len(problems), len(forum.find(self.folder, "NMDC").posts)), (1, 1))
+
+    def test_a_pasted_address_is_used_whatever_the_thread_is_called(self):
+        replies = {forum.ALL_THREADS: thread_list((2, "raymond-the-complete-man", TODAY),
+                                                  (9, "a-suiting-story", TODAY)),
+                   "/t/2/999999.json": thread(2, "Raymond - The Complete Man", (TODAY, self.VIEW)),
+                   "/t/9/999999.json": thread(9, "A suiting story", (TODAY, self.VIEW))}
+        for address, expected in ((f"{forum.SITE}/t/a-suiting-story/9/41?u=me", "A suiting story"),
+                                  ("", "Raymond - The Complete Man"), (f"{forum.SITE}/t/9", "A suiting story")):
+            with self.subTest(address):
+                forum.choose(self.folder, "RAYMOND", address)
+                self.update(replies)
+                self.assertEqual(forum.find(self.folder, "RAYMOND").title, expected)
+        for address in ("Raymond", f"{forum.SITE}/c/stock-opportunities/9", "https://example.com/t/a-suiting-story/9"):
+            with self.subTest(address), self.assertRaises(ValueError):
+                forum.choose(self.folder, "RAYMOND", address)
+
+
 class CommandTest(NseFilesTest):
     def setUp(self):
         super().setUp()
-        patcher = patch.object(news, "_fetch", side_effect=OSError("offline"))
-        self.fetch_news = patcher.start()
-        self.addCleanup(patcher.stop)
+        patchers = [patch.object(module, "_fetch", side_effect=OSError("offline")) for module in (news, forum)]
+        self.fetch_news, _ = [patcher.start() for patcher in patchers]
+        for patcher in patchers:
+            self.addCleanup(patcher.stop)
         self.data, self.folder = self.folder, self.folder / "nse"
         for folder in (self.folder, self.data / "screener"):
             folder.mkdir()
