@@ -7,7 +7,7 @@ import csv
 import html
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 
 LOOK_BACK = timedelta(days=365)
 MAX_SILENCE = timedelta(days=60)  # companies file more often than this, so a longer gap means filings are missing
