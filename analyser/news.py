@@ -18,6 +18,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from . import names
+from .files import save
 from .redflags import LOOK_BACK, SERIOUS_NEWS, Item
 
 KEEP = {"RBI": LOOK_BACK, "SEBI": LOOK_BACK, "BusinessLine": timedelta(days=30)}
@@ -87,12 +88,7 @@ def read_saved(folder, today):
     return {source: _load(folder, source, today) for source in KEEP}
 
 
-def _save(folder, source, saved):
-    # SEBI's older orders can't be downloaded again, so don't risk a half-written file.
-    path = folder / f"{source}.json"
-    path.with_suffix(".tmp").write_text(json.dumps(vars(saved), default=str, ensure_ascii=False, indent=0),
-                                        encoding="utf-8")
-    path.with_suffix(".tmp").replace(path)
+
 
 
 def _add(saved, stories, period):
@@ -197,7 +193,7 @@ def update(folder, today):
         try:
             for stories, period in download(saved, today):
                 saved = _add(saved, stories, period)
-                _save(folder, source, saved)
+                save(folder / f"{source}.json", json.dumps(vars(saved), default=str, ensure_ascii=False, indent=0))
         except ERRORS as error:
             problems.append(f"Couldn't get all the latest news from {source} ({error}).")
     return problems

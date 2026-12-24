@@ -109,7 +109,7 @@ def find(weeks, indexes):
     changes = {name: values for name, values in changes.items() if None not in values}
     if not changes:
         late = any(fund and fund[-1][0] < latest.day for _, fund in indexes)
-        why = (f"Index-fund prices for {latest.day:%d %b} aren't out yet, so run this again tomorrow morning." if late
+        why = (f"Index-fund prices for {latest.day:%d %b} aren't out yet, so check again tomorrow morning." if late
                else "There are no index-fund prices to compare it with.")
         return Dip(facts, "unclear", why, just_fell)
 
@@ -136,10 +136,10 @@ def find(weeks, indexes):
 def message(company, result, check, dip, serious_news=False):
     """Lines saying what to make of the price, or [] if there's nothing to add to the call.
 
-    `result` is a scorecard.Result, `check` a redflags.Check, and `dip` can be None.
+    `result` is a scorecard.Result and `check` a redflags.Check. `dip` and `company` can be None.
     """
     if result.watch in ("No call", "Not rated"):
-        return []
+        return [dip.why] if dip and dip.why else []
     strong, expensive = result.business == "Strong", result.price == "Expensive"
     if not dip or not dip.cause:
         if strong and expensive and not check.flags:

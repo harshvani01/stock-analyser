@@ -269,8 +269,8 @@ def rate(company, today, industry=None, sector=None, bank=None, close=None):
     """
     if bank is None and is_lender(company, industry):
         return Result("Not rated", own="Not rated", watch="Not rated",
-                      notes=["If this is a bank, add its figures to data\\banks.csv (see README). "
-                             "Other financial companies need their own rules (not built yet)."])
+                      notes=["If this is a bank, add its bank figures. "
+                             "Other financial companies need their own rules, which aren't built yet."])
     years = min(5, len(company.years) - 1)
     if years < 3:
         return Result("No call", notes=["Fewer than 4 years of results."])
@@ -298,8 +298,8 @@ def rate(company, today, industry=None, sector=None, bank=None, close=None):
             f"File is out of date: results for the quarter to {due:%d %b %Y} should be out. Download it again.")
     if bank and not due <= bank.quarter_end < today:
         result.own = result.watch = "No call"
-        result.notes.append(f"data\\banks.csv has the quarter to {bank.quarter_end:%d %b %Y}; "
-                            f"it needs the quarter to {due:%d %b %Y} or later.")
+        result.notes.append(f"The bank figures are for the quarter to {bank.quarter_end:%d %b %Y}. "
+                            f"Add the ones for the quarter to {due:%d %b %Y} or later.")
     return result
 
 

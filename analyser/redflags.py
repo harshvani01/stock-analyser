@@ -119,24 +119,30 @@ def _pledges(rows):
     return pledges
 
 
-def read_saved(folder):
-    """(filings, pledges, problems). NSE's file names vary, so files are recognised by their columns.
+def read_file(path):
+    """(filings, pledges) from one file. NSE's file names vary, so it's recognised by its columns."""
+    columns, rows = _rows(path)
+    if FILING_COLUMNS <= columns:
+        return {_filing(row) for row in rows}, {}
+    if PLEDGE_COLUMNS <= columns:
+        return set(), _pledges(rows)
+    raise ValueError("it isn't one of the NSE files listed in the README")
 
-    A file that can't be read is reported and skipped, which leaves its companies unchecked.
-    """
+
+def read_saved(folder):
+    """(filings, pledges, problems). A file that can't be read is skipped, which leaves its companies unchecked."""
     filings, pledges, problems = set(), {}, []
     for path in sorted(folder.glob("*.csv")):
+        if path.name.startswith("ind_"):  # market.py reads these
+            continue
         try:
-            columns, rows = _rows(path)
-            if FILING_COLUMNS <= columns:
-                filings.update([_filing(row) for row in rows])
-            elif PLEDGE_COLUMNS <= columns:
-                for key, entry in _pledges(rows).items():
-                    pledges[key] = max(entry, pledges.get(key, entry), key=lambda e: e[0])
-            elif not path.name.startswith("ind_"):
-                problems.append(f"Skipped {path.name}: it isn't one of the NSE files listed in the README.")
+            more_filings, more_pledges = read_file(path)
         except (OSError, ValueError, csv.Error) as error:
             problems.append(f"Skipped {path.name}: {error}.")
+            continue
+        filings |= more_filings
+        for key, entry in more_pledges.items():
+            pledges[key] = max(entry, pledges.get(key, entry), key=lambda e: e[0])
     return filings, pledges, problems
 
 
@@ -221,7 +227,7 @@ def _missing_stretches(days, today):
 
 def _check_pledge(names, pledges, today, result):
     if not pledges:
-        result.unchecked.append("Pledged shares: no NSE pledged-data file saved (see README).")
+        result.unchecked.append("Pledged shares: no NSE pledged-data file saved.")
         return
     day, percent = next((pledges[key] for key in map(_name_key, names) if key in pledges), (None, None))
     if percent is None:
@@ -248,6 +254,6 @@ def check(symbol, name, filings, pledges, today, is_bank=False):
         for left, right in _missing_stretches([f.when.date() for f in own], today):
             result.unchecked.append(f"Filings from {left:%d %b %Y} to {right:%d %b %Y}: none in the saved files.")
     else:
-        result.unchecked.append(f"Filings: none saved for {symbol} from the last 12 months (see README).")
+        result.unchecked.append(f"Filings: none saved for {symbol} from the last 12 months.")
     _check_pledge([name, *(f.company for f in own)], pledges, today, result)
     return result

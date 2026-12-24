@@ -1,0 +1,317 @@
+"""The web page's HTML. It uses no JavaScript.
+
+`tag` escapes everything except Html, so text from headlines, files and forms can't add markup of its own.
+"""
+from datetime import date, datetime
+from html import escape
+from urllib.parse import quote
+
+from .daily import CHECK_HOUR
+
+EMPTY = {"input", "link", "meta"}  # elements that have no closing tag
+GOOD = {"Strong", "Cheap", "Buy", "Hold, OK to add"}
+BAD = {"Weak", "Expensive", "Avoid", "Consider selling"}
+BUSY = "Checking your stocks now. Reload this page in a moment to see the new results. "
+
+ALPHA_VANTAGE = "https://www.alphavantage.co/support/#api-key"
+ALL_REPORTS = "https://www.nse.in/all-reports"
+NIFTY_500 = "https://www.nse.in/static/products-services/indices-nifty500-index"
+PLEDGED_DATA = "https://www.nse.in/companies-listing/corporate-filings-pledged-data"
+ANNOUNCEMENTS = "https://www.nse.in/companies-listing/corporate-filings-announcements"
+
+
+class Html(str):
+    """Markup that's ready to use."""
+
+
+def _join(parts):
+    return "".join(part if isinstance(part, Html) else _join(part) if isinstance(part, (list, tuple)) else
+                   escape(str(part)) for part in parts if part is not None)
+
+
+def tag(name, /, *parts, **attributes):
+    """tag("p", "Hi", class_="big") is <p class="big">Hi</p>. Anything that's None is left out."""
+    written = "".join(f' {key.strip("_").replace("_", "-")}="{escape(str(value))}"'
+                      for key, value in attributes.items() if value is not None)
+    return Html(f"<{name}{written}>" + ("" if name in EMPTY else f"{_join(parts)}</{name}>"))
+
+
+def stock_url(symbol, day=None):
+    return f"/stock/{quote(symbol, safe='')}" + (f"?day={day}" if day else "")
+
+
+def _outside(text, url):
+    """A link to another site, or just the text if there's no web address."""
+    if not url.startswith(("https://", "http://")):
+        return text
+    return tag("a", text, href=url, target="_blank", rel="noreferrer")
+
+
+def _day(text):
+    return f"{date.fromisoformat(text):%d %b %Y}"
+
+
+def _badge(text):
+    tone = "good" if text in GOOD else "bad" if text in BAD else "plain"
+    return tag("span", text, class_=f"badge {tone}")
+
+
+def _list(items):
+    return tag("ul", [tag("li", item) for item in items])
+
+
+def _linked(items):
+    return _list([_outside(text, url) for text, url in items])
+
+
+def _field(label, hint=None, **attributes):
+    return tag("label", label, tag("input", **attributes), hint and tag("small", hint))
+
+
+def _files_field(hint=None):
+    return _field("Files", hint, type="file", name="files", multiple="", accept=".xlsx,.csv")
+
+
+def _form(action, *fields, button):
+    return tag("form", *fields, tag("button", button), action=action, method="post", enctype="multipart/form-data")
+
+
+def _page(title, *parts, refresh=None):
+    head = tag("head",
+               tag("meta", charset="utf-8"),
+               tag("meta", name="viewport", content="width=device-width, initial-scale=1"),
+               refresh and tag("meta", http_equiv="refresh", content=refresh),
+               tag("title", f"{title} | Stock analyser"),
+               tag("link", rel="stylesheet", href="/style.css"))
+    body = tag("body",
+               tag("header", tag("a", "Stock analyser", href="/"), tag("a", "Settings", href="/settings")),
+               tag("main", tag("h1", title), [part for part in parts if part]),
+               tag("footer", "For your own research, not investment advice. Announcements are from RBI and SEBI, "
+                             "headlines from BusinessLine, and prices from Alpha Vantage and mfapi.in."))
+    return "<!doctype html>\n" + tag("html", head, body, lang="en")
+
+
+def message(title, text):
+    return _page(title, tag("p", text), tag("p", tag("a", "Back to your stocks", href="/")))
+
+
+def checking():
+    """Loads itself again every 3 seconds, until the check is done."""
+    return _page(
+        "Checking your stocks",
+        tag("p", "Getting the latest announcements, headlines and prices. It usually takes less than a minute. "
+                 "This page then shows the results by itself."), refresh=3)
+
+
+def _problem(text):
+    return text and tag("p", text, class_="problem", role="alert")
+
+
+def _results(first_title, rows):
+    """A table with a line for each (first cell, report.Report or None)."""
+    titles = (first_title, "If you own it", "If you're watching", "Business", "Price", "Last close", "Red flags")
+    lines = []
+    for first, result in rows:
+        if not result:
+            lines.append(tag("tr", tag("td", first), tag("td", "Not checked yet", colspan=len(titles) - 1)))
+            continue
+        close = "Not known"
+        if result.close:
+            close = f"\u20b9{result.close:,.2f} on {date.fromisoformat(result.close_day):%d %b}"
+        flags = str(len(result.flags)) if result.flags else "None so far" if result.unchecked else "None"
+        lines.append(tag("tr", tag("td", first), [tag("td", _badge(text)) for text in (
+            result.own, result.watch, result.business, result.price or "Unknown")],
+            tag("td", close), tag("td", tag("span", flags, class_="badge bad" if result.flags else None))))
+    head = tag("thead", tag("tr", [tag("th", title) for title in titles]))
+    return tag("div", tag("table", head, tag("tbody", lines)), class_="wide")
+
+
+def home(rows, changes, stopped, known, last, busy, problem, typed):
+    """`rows` are (report.Stock, its latest Report or None). `stopped` are the symbols you no longer track.
+
+    `known` is {symbol: company name} from NSE's list, and `last` comes from daily.DailyCheck.
+    """
+    stocks = [([tag("a", result.name if result else stock.name or stock.symbol, href=stock_url(stock.symbol)),
+                tag("small", stock.symbol),
+                result and [tag("p", line) for line in result.message[:1]],
+                tag("p", "Some recent headlines sound serious.") if result and result.serious_news else None], result)
+              for stock, result in rows]
+    return _page(
+        "Your stocks",
+        _problem(problem),
+        rows and _status(last, busy),
+        _results("Stock", stocks) if rows else tag("p", "You aren't tracking any stocks yet. Add the first one below."),
+        rows and [tag("h2", "Changes in the last 7 days"), _changes(changes)],
+        _add_form(known, typed),
+        stopped and tag("p", "No longer tracked: ",
+                        [[", " if i else None, tag("a", symbol, href=stock_url(symbol))]
+                         for i, symbol in enumerate(stopped)]))
+
+
+def _status(last, busy):
+    if busy:
+        text = BUSY
+    elif last:
+        text = f"Last checked on {datetime.fromisoformat(last['finished']):%d %b %Y at %H:%M}. "
+    else:
+        text = None
+    problems = [*last.get("failed", []), *last.get("warnings", [])]
+    return [tag("div", tag("p", text, f"They're checked again every morning at {CHECK_HOUR}:00."),
+                None if busy else _form("/check", button="Check now"), class_="status"),
+            tag("div", _list(problems), tag("p", "Add missing files and your key in ",
+                                            tag("a", "Settings", href="/settings"), "."),
+                class_="notice") if problems else None]
+
+
+def _changes(changes):
+    if not changes:
+        return tag("p", "None.")
+    return _list([[f"{_day(result.day)}, ", tag("a", result.name, href=stock_url(result.symbol, result.day)),
+                   f": {text}"] for result, text in changes])
+
+
+def _add_form(known, typed):
+    return tag("section", tag("h2", "Add a stock"), _form(
+        "/add",
+        _field("NSE symbol or company name" if known else "NSE symbol", None if known else "Like HDFCBANK.",
+               name="stock", value=typed.get("stock"), list="companies", autocomplete="off", required=""),
+        _field("Company name", "Only needed if it isn't in NSE's Nifty 500 list." if known else
+               "Like HDFC Bank. It's used to find news about the company.", name="name", value=typed.get("name")),
+        _files_field("Its Screener export and NSE filings, if you have them. You can add them later."),
+        button="Add"),
+        tag("datalist", [tag("option", name, value=symbol) for symbol, name in known.items()], id="companies"))
+
+
+def stock(symbol, item, result, found, history, bank, busy, problem, typed):
+    """`item` is its report.Stock, or None if you've stopped tracking it. `history` has every Report, newest first.
+
+    `found` comes from news.find, or is None if `result` isn't the latest. `bank` is its banks.BankFigures, if any.
+    """
+    past = result and result.day != history[0].day
+    editable = item and not past
+    files = editable and _files(symbol, item)
+    return _page(
+        result.name if result else item.name or symbol,
+        _problem(problem),
+        tag("p", symbol, f". Checked on {_day(result.day)}." if result else None,
+            f" Based on {result.export}." if result and result.export else None, class_="muted"),
+        busy and tag("p", BUSY, class_="notice"),
+        past and tag("p", "This is a past result. ", tag("a", "See the latest one", href=stock_url(symbol)), ".",
+                     class_="notice"),
+        not item and tag("p", "You've stopped tracking this stock. To start again, ",
+                         tag("a", "add it", href="/"), ".", class_="notice"),
+        files if editable and not item.export else None,
+        _result(result, found) if result else tag("p", "It hasn't been checked yet."),
+        history and [tag("h2", "Past results"), tag("div", _results("Day", [
+            (tag("a", _day(old.day), href=stock_url(symbol, old.day)), old) for old in history]), class_="history")],
+        files if editable and item.export else None,
+        editable and _bank_form(symbol, item, result, bank, typed),
+        editable and tag("details", tag("summary", "Stop tracking"),
+                         tag("p", "This deletes its Screener export. Its past results stay."),
+                         _form(f"{stock_url(symbol)}/remove", button=f"Stop tracking {symbol}")))
+
+
+def _result(result, found):
+    calls = (("If you own it", result.own), ("If you're watching", result.watch), ("Business", result.business),
+             ("Price", result.price or "Unknown"))
+    details = [*result.areas, *((name, "", detail) for name, detail in (
+        ("Price", result.price_detail), ("Dip", result.dip)) if detail)]
+    return [
+        tag("dl", [tag("div", tag("dt", label), tag("dd", _badge(text))) for label, text in calls], class_="calls")
+        if result.business != "Not rated" else None,
+        [tag("p", line, class_="message") for line in result.message],
+        tag("p", result.held_back) if result.held_back else None,
+        tag("p", "Some recent headlines sound serious. Read them before you act.") if result.serious_news else None,
+        [tag("p", note, class_="notice") for note in result.notes],
+        [tag("h2", "Fundamentals and price" if result.areas else "Price"), tag("div", tag("table", tag("tbody", [
+            tag("tr", tag("th", name), tag("td", rating and _badge(rating)), tag("td", detail))
+            for name, rating, detail in details])), class_="wide")] if details else None,
+        tag("h2", "Red flags"),
+        _linked(result.flags) if result.flags else
+        tag("p", "None found so far, but the checks aren't complete." if result.unchecked else "None found."),
+        [tag("h2", "Worth a look"), _linked(result.look)] if result.look else None,
+        _news(found),
+        tag("h2", "What was checked"),
+        _list(result.checked) if result.checked else None,
+        [tag("h3", "Not checked"), _list(result.unchecked)] if result.unchecked else None]
+
+
+def _news(found):
+    if not found:
+        return [tag("h2", "News"), tag("p", "Headlines aren't kept with past results.")]
+    return [
+        tag("h2", "News"),
+        [tag("h3", "May be serious"), _linked((item.text, item.link) for item in found.serious),
+         found.other and tag("h3", "Other")] if found.serious else None,
+        _linked((item.text, item.link) for item in found.other) if found.other else None,
+        tag("p", f"And {found.more} more.") if found.more else None,
+        None if found.serious or found.other else tag("p", "No headline names it."),
+        tag("p", _outside("Search Reddit for it", found.reddit), ". ", f"{found.covered}.", class_="muted")]
+
+
+def _files(symbol, item):
+    return tag(
+        "section",
+        tag("h2", "Update its files" if item.export else "Add its Screener export to rate its fundamentals"),
+        _list([
+            ["Screener export, for its fundamentals: open ",
+             _outside(f"{symbol} on Screener", f"https://www.screener.in/company/{quote(symbol, safe='')}/"),
+             ", sign in (a free account is enough) and click ", tag("b", "Export to Excel"),
+             ". Get a new one after each quarter's results."],
+            ["NSE filings, for the red-flag checks: on ", _outside("NSE's Announcements page", ANNOUNCEMENTS),
+             ", pick ", tag("b", "Equity"), ", type the company, choose ", tag("b", "1Y"), " and click ",
+             tag("b", "Download (.csv)"), ". Get a new one every month."]]),
+        _form(f"{stock_url(symbol)}/files", _files_field(), button="Upload"))
+
+
+def _bank_form(symbol, item, result, bank, typed):
+    """Only for a bank, or for a company that couldn't be rated, because it may be one."""
+    needed = "quarter" in typed or item.export and not bank and result and result.business == "Not rated"
+    if not needed and not bank:
+        return None
+    saved = bank and (f"Saved now, for the quarter to {bank.quarter_end:%d %b %Y}: gross NPA {bank.gross_npa}%, "
+                      f"net NPA {bank.net_npa}%, total capital ratio {bank.capital_ratio}%.")
+    percent = {"type": "number", "min": 0, "max": 100, "step": "any", "required": ""}
+    return tag(
+        "details", tag("summary", "Bank figures"),
+        tag("p", "Only for a bank. Copy these from its latest quarterly results release."),
+        tag("p", saved) if saved else None,
+        _form(f"{stock_url(symbol)}/bank",
+              _field("Quarter", "Q2FY27 is July to September 2026.", name="quarter", value=typed.get("quarter"),
+                     required="", autocomplete="off"),
+              _field("Gross NPA, %", name="gross_npa", value=typed.get("gross_npa"), **percent),
+              _field("Net NPA, %", name="net_npa", value=typed.get("net_npa"), **percent),
+              _field("Total capital ratio, %", name="capital_ratio", value=typed.get("capital_ratio"), **percent),
+              button="Save"),
+        open="" if needed else None)
+
+
+def settings(has_key, index_day, list_day, pledge_day, saved, problem):
+    """The days are those of the saved NSE files, or None if there isn't one."""
+    files = (
+        ("Index figures", "P/E and P/B of each sector", index_day, "Every month", _outside("All Reports", ALL_REPORTS),
+         "Daily Snapshot (csv)"),
+        ("Nifty 500 list", "Company names and sectors", list_day, "Twice a year", _outside("Nifty 500 page", NIFTY_500),
+         "Download List of Nifty 500 Stocks (.csv)"),
+        ("Pledged shares", "Whether promoters have pledged their shares", pledge_day, "Every 3 months",
+         _outside("Pledged Data", PLEDGED_DATA), "Download (.csv)"))
+    titles = ("File", "What it's for", "Saved", "Get a new one", "Where")
+    return _page(
+        "Settings",
+        _problem(problem),
+        saved and tag("p", "Saved. Your stocks are being checked with it now.", class_="notice"),
+        tag("section", tag("h2", "Daily prices"),
+            tag("p", "Your key is saved. Paste a new one to replace it." if has_key else
+                ["A free ", _outside("Alpha Vantage key", ALPHA_VANTAGE),
+                 " gets the latest prices for up to 25 stocks a day, which the dip check needs."]),
+            _form("/settings/key", _field("Alpha Vantage key", name="key", type="password", required="",
+                                          autocomplete="off"), button="Save")),
+        tag("section", tag("h2", "NSE files for all your stocks"),
+            tag("p", "NSE doesn't allow automated downloads, so download these yourself and upload them here with the "
+                     "names NSE gave them. Each company's filings go here too, or on its own page."),
+            tag("div", tag("table", tag("thead", tag("tr", [tag("th", title) for title in titles])), tag("tbody", [
+                tag("tr", tag("td", name), tag("td", use),
+                    tag("td", tag("time", f"{day:%d %b %Y}") if day else _badge("Not saved")), tag("td", often),
+                    tag("td", link, ": ", tag("b", button)))
+                for name, use, day, often, link, button in files])), class_="wide"),
+            _form("/settings/files", _files_field(), button="Upload")))

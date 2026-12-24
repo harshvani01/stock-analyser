@@ -14,6 +14,8 @@ from itertools import pairwise
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from .files import save
+
 MAX_AGE = timedelta(days=7)
 FUND_HISTORY = timedelta(days=120)  # reaches back past a stock's 13-week high, even with week-old prices
 UNIT_SPLIT = 0.25  # a fund that moves more than this in a day has split its units
@@ -87,9 +89,10 @@ def _update_stocks(folder, symbols, key, problems):
             except UNREADABLE:
                 problems.append(f"{symbol}: couldn't read the prices Alpha Vantage sent.")
                 continue
-            (folder / f"{symbol}.csv").write_text(text, encoding="utf-8", newline="")
+            save(folder / f"{symbol}.csv", text)
         elif "Error Message" in text and "apikey" not in text or text.strip() in ("", "{}"):
             problems.append(f"{symbol}: Alpha Vantage has no BSE prices for it.")
+            (folder / f"{symbol}.csv").touch()  # so it isn't asked again today
         else:  # a wrong key, or over the free limit
             reply = " ".join(re.sub(r'[{}"]', "", text).split())
             problems.append(f"No new prices for {', '.join(symbols[number:])}. Alpha Vantage replied: {reply[:250]}")
@@ -105,7 +108,7 @@ def _update_funds(folder, codes, today, problems):
         except UNREADABLE:
             problems.append(f"mfapi.in sent no prices for index fund {code}.")
             continue
-        (folder / f"{code}.json").write_text(text, encoding="utf-8", newline="")
+        save(folder / f"{code}.json", text)
 
 
 def update(folder, symbols, funds, key, today):

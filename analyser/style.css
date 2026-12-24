@@ -1,0 +1,277 @@
+:root {
+  color-scheme: light dark;
+  --text: #1f2733;
+  --muted: #5c6775;
+  --back: #ffffff;
+  --panel: #f5f7f9;
+  --line: #d9dfe6;
+  --link: #0a5cc2;
+  --good: #0f5f2b;
+  --good-back: #d9f5e1;
+  --bad: #9c1427;
+  --bad-back: #fde5e5;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #e4e9ef;
+    --muted: #9aa6b4;
+    --back: #12171e;
+    --panel: #1b222b;
+    --line: #333d49;
+    --link: #7db4ff;
+    --good: #86e0a3;
+    --good-back: #14381f;
+    --bad: #ff9ea5;
+    --bad-back: #47191f;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  max-width: 68rem;
+  margin: 0 auto;
+  padding: 0 1rem;
+  background: var(--back);
+  color: var(--text);
+  font: 1rem/1.5 system-ui, sans-serif;
+}
+
+a {
+  color: var(--link);
+}
+
+header {
+  display: flex;
+  justify-content: space-between;
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+header a:first-child {
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+footer {
+  margin-top: 3rem;
+  padding: 1rem 0 2rem;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+h1 {
+  margin: 1.5rem 0 0.5rem;
+  font-size: 1.75rem;
+}
+
+h2 {
+  margin: 2rem 0 0.5rem;
+  font-size: 1.2rem;
+}
+
+h3 {
+  margin: 1rem 0 0.25rem;
+  font-size: 1rem;
+}
+
+p {
+  max-width: 48rem;
+  margin: 0.5rem 0;
+}
+
+ul {
+  max-width: 48rem;
+  margin: 0.5rem 0;
+  padding-left: 1.25rem;
+}
+
+li {
+  margin: 0.25rem 0;
+}
+
+small,
+.muted {
+  color: var(--muted);
+}
+
+time {
+  white-space: nowrap;
+}
+
+.wide {
+  overflow-x: auto;
+}
+
+.history {
+  max-height: 24rem;
+  overflow-y: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 0.5rem 0.75rem 0.5rem 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+thead th {
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+td small {
+  margin-left: 0.5rem;
+}
+
+td p {
+  max-width: 28rem;
+  margin: 0.25rem 0 0;
+  font-size: 0.875rem;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0.05rem 0.5rem;
+  border-radius: 1rem;
+  background: var(--panel);
+  white-space: nowrap;
+}
+
+.badge.good {
+  background: var(--good-back);
+  color: var(--good);
+}
+
+.badge.bad {
+  background: var(--bad-back);
+  color: var(--bad);
+}
+
+.calls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.75rem;
+  margin: 1rem 0;
+}
+
+.calls div {
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+}
+
+dt {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+dd {
+  margin: 0.25rem 0 0;
+  font-weight: 600;
+}
+
+.message {
+  font-size: 1.125rem;
+}
+
+.notice,
+.problem {
+  max-width: 48rem;
+  margin: 1rem 0;
+  padding: 0.5rem 1rem;
+  border-left: 4px solid var(--line);
+  background: var(--panel);
+}
+
+.problem {
+  border-color: var(--bad);
+  background: var(--bad-back);
+  color: var(--bad);
+}
+
+.status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+
+.status form {
+  margin: 0;
+}
+
+section,
+details {
+  margin: 2rem 0;
+  padding: 0.25rem 1rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+}
+
+section h2 {
+  margin-top: 0.75rem;
+}
+
+details {
+  margin: 1rem 0;
+  padding-top: 0.75rem;
+}
+
+summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+form {
+  margin-top: 1rem;
+}
+
+label {
+  display: block;
+  max-width: 28rem;
+  margin: 0 0 1rem;
+  font-weight: 500;
+}
+
+label small {
+  display: block;
+  font-weight: 400;
+}
+
+input {
+  display: block;
+  width: 100%;
+  margin: 0.25rem 0;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 0.375rem;
+  background: var(--back);
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+}
+
+button {
+  padding: 0.4rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.375rem;
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}

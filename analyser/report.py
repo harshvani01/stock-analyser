@@ -1,0 +1,236 @@
+"""Checks every stock you track, for the command line and the web page.
+
+Each day's results are kept in data/results. Headlines aren't, because BusinessLine doesn't allow storing its news for
+long, so they're looked up again whenever a result is shown.
+"""
+import csv
+import io
+import json
+from dataclasses import dataclass, field, fields
+from datetime import date, timedelta
+from itertools import pairwise
+from pathlib import Path
+from typing import NamedTuple
+
+from . import dips, market, news, prices, redflags, scorecard
+from .banks import read_banks
+from .files import save
+from .screener import parse_export
+
+MAX_INDEX_AGE = timedelta(days=30)
+
+
+class Stock(NamedTuple):
+    symbol: str
+    name: str  # as typed when it was added, or ""
+    export: Path | None
+
+
+@dataclass
+class Report:
+    """One stock's result on one day, in plain values that can be saved as JSON."""
+    symbol: str
+    name: str
+    day: str  # like "2026-12-24", and so is close_day
+    close: float | None = None
+    close_day: str = ""
+    export: str = ""  # whose Screener export it's based on, and how recent
+    business: str = ""
+    price: str = ""
+    own: str = ""
+    watch: str = ""
+    held_back: str = ""
+    message: list = field(default_factory=list)  # what to make of a fall in the price
+    areas: list = field(default_factory=list)  # [name, rating or "", detail]
+    price_detail: str = ""
+    dip: str = ""
+    flags: list = field(default_factory=list)  # [text, link or ""], and so is look
+    look: list = field(default_factory=list)
+    checked: list = field(default_factory=list)
+    unchecked: list = field(default_factory=list)
+    serious_news: bool = False
+    notes: list = field(default_factory=list)
+
+
+class Outcome(NamedTuple):
+    reports: list
+    index_day: date | None  # of the NSE file with the sector figures
+    warnings: list  # files and settings that are missing, old or unreadable
+    failed: list  # downloads that didn't work
+
+
+def read_stocks(data):
+    """Every stock with a line in data/stocks.csv or an export in data/screener."""
+    names = _read_names(data)
+    exports = {path.stem.upper(): path for path in (data / "screener").glob("*.xlsx") if not path.name.startswith("~$")}
+    return [Stock(symbol, names.get(symbol, ""), exports.get(symbol)) for symbol in sorted({*names, *exports})]
+
+
+def _read_names(data):
+    try:
+        with (data / "stocks.csv").open(encoding="utf-8-sig", errors="replace", newline="") as f:
+            names = {(row.get("symbol") or "").strip().upper(): (row.get("name") or "").strip()
+                     for row in csv.DictReader(f)}
+    except FileNotFoundError:
+        return {}
+    names.pop("", None)
+    return names
+
+
+def _save_names(data, names):
+    text = io.StringIO()
+    csv.writer(text).writerows([("symbol", "name"), *sorted(names.items())])
+    save(data / "stocks.csv", text.getvalue())
+
+
+def add_stock(data, symbol, name):
+    _save_names(data, _read_names(data) | {symbol: name})
+
+
+def remove_stock(data, symbol):
+    """Deletes its export too. Its past results stay."""
+    for stock in read_stocks(data):
+        if stock.symbol == symbol and stock.export:
+            stock.export.unlink()
+    _save_names(data, {other: name for other, name in _read_names(data).items() if other != symbol})
+
+
+def saved_days(data, symbol):
+    """The days it has a result for, newest first."""
+    return sorted((path.stem for path in (data / "results" / symbol).glob("*.json")), reverse=True)
+
+
+def read_report(data, symbol, day):
+    """None if there isn't one. Ignores what an older or newer version of this program saved differently."""
+    try:
+        saved = json.loads((data / "results" / symbol / f"{day}.json").read_text(encoding="utf-8"))
+        return Report(**{f.name: saved[f.name] for f in fields(Report) if f.name in saved})
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def past_symbols(data):
+    """Every stock with saved results, including ones you've stopped tracking."""
+    return sorted(path.name for path in (data / "results").glob("*") if path.is_dir())
+
+
+def changes(data, since):
+    """[(report, text)] for each new call, red flag or dip from that day on, newest first."""
+    found = []
+    for stock in read_stocks(data):
+        for day, before in pairwise(saved_days(data, stock.symbol)):
+            if day < str(since):
+                break
+            new, old = read_report(data, stock.symbol, day), read_report(data, stock.symbol, before)
+            if new and old:
+                found += [(new, text) for text in _compare(old, new)]
+    return sorted(found, key=lambda change: change[0].day, reverse=True)
+
+
+def _compare(old, new):
+    lines = [f"if you {what}, \u201c{before}\u201d is now \u201c{after}\u201d" for what, before, after in (
+        ("own it", old.own, new.own), ("are watching", old.watch, new.watch)) if before != after]
+    known = {text for text, _ in old.flags}
+    lines += [f"new red flag, {text}" for text, _ in new.flags if text not in known]
+    if new.message and not old.message:
+        lines.append(new.message[0])
+    return lines
+
+
+def _read_nse(folder, today):
+    """(industries, the index file's date, its ratios, warnings)"""
+    try:
+        industries = market.industries(folder)
+        day, ratios = market.index_ratios(folder)
+    except (OSError, AttributeError, LookupError, TypeError, ValueError) as error:
+        return {}, None, {}, [f"Couldn't read NSE's index files ({error}), so there's no sector comparison."]
+    warnings = []
+    if not ratios:
+        warnings.append("There's no ind_close_all file, so there's no sector comparison.")
+    elif today - day > MAX_INDEX_AGE:
+        warnings.append("The ind_close_all file is over 30 days old. Save a newer one.")
+    if ratios and not industries:
+        warnings.append("There's no ind_nifty500list.csv, so only banks get a sector comparison.")
+    return industries, day, ratios, warnings
+
+
+def _rate(stock, today, industry, sector, bank, close):
+    """(Company or None, scorecard.Result)"""
+    if not stock.export:
+        problem = "There's no Screener export for it yet"
+    else:
+        try:
+            company = parse_export(stock.export)
+            return company, scorecard.rate(company, today, industry, sector, bank, close)
+        except Exception as error:  # whatever is wrong with this file, the other stocks still need their check
+            reason = f"{error} is missing" if isinstance(error, KeyError) else error
+            problem = f"Couldn't read {stock.export.name} ({reason})"
+    return None, scorecard.Result("Not rated", own="Not rated", watch="Not rated",
+                                  notes=[f"{problem}, so its fundamentals aren't rated."])
+
+
+def check_all(data, today):
+    """Downloads what's new, checks every stock and saves the results. Returns an Outcome."""
+    stocks = read_stocks(data)
+    industries, index_day, ratios, warnings = _read_nse(data / "nse", today)
+    names = market.company_names(data / "nse") if industries else {}
+    filings, pledges, skipped = redflags.read_saved(data / "nse")
+    warnings += skipped
+    try:
+        banks = read_banks(data / "banks.csv")
+    except (OSError, ValueError) as error:
+        banks = {}
+        warnings.append(f"Couldn't read the bank figures ({error}), so banks aren't rated.")
+
+    funds = {stock.symbol: market.index_funds(industries.get(stock.symbol), stock.symbol in banks) for stock in stocks}
+    key, failed = prices.read_key(data / "alphavantage_key.txt"), []
+    if key:
+        codes = {code for group in funds.values() for code in group.values()}
+        failed += prices.update(data / "prices", list(funds), sorted(codes), key, today)
+    else:
+        warnings.append("There's no Alpha Vantage key, so there are no new daily prices. Without them there's no dip "
+                        "check, and P/E or P/B is from the day you exported each file.")
+    failed += news.update(data / "news", today)
+    saved_news = news.read_saved(data / "news", today)
+
+    reports = []
+    for stock in stocks:
+        symbol, bank, industry = stock.symbol, banks.get(stock.symbol), industries.get(stock.symbol)
+        weeks = prices.read_stock(data / "prices", symbol, today)
+        sector = market.sector_ratio(ratios, industry, is_bank=bank is not None)
+        company, result = _rate(stock, today, industry, sector, bank, weeks[-1].close if weeks else None)
+        name = names.get(symbol) or (company.name if company else stock.name) or symbol
+        if industries and not industry and not bank:
+            result.notes.append(f"{symbol} isn't in the Nifty 500, so there's no sector comparison. "
+                                "Check the symbol if that's a surprise.")
+        dip = None
+        if weeks:
+            dip = dips.find(weeks, [(index, prices.read_fund(data / "prices", code))
+                                    for index, code in funds[symbol].items()])
+        elif key:
+            result.notes.append("There's no price from the last 7 days, so there's no dip check" +
+                                (", and P/E or P/B is from the day you exported the file." if company else "."))
+
+        check = redflags.check(symbol, name, filings, pledges, today, is_bank=bank is not None)
+        news.check_regulators(check, symbol, name, saved_news, today)
+        scorecard.hold_back(result, check, sharp_fall=dip is not None and dip.sharp_fall)
+        serious_news = bool(news.find(symbol, name, saved_news, today).serious)
+        results_day = company.quarters[-1] if company and company.quarters else None
+        report = Report(
+            symbol, name, str(today),
+            close=weeks[-1].close if weeks else None,
+            close_day=str(weeks[-1].day) if weeks else "",
+            export=f"{company.name}, results to {results_day:%d %b %Y}" if results_day else "",
+            business=result.business, price=result.price or "", own=result.own, watch=result.watch,
+            held_back=result.held_back,
+            message=dips.message(company, result, check, dip, serious_news),
+            areas=[[area.name, area.rating or "", area.detail] for area in result.areas],
+            price_detail=result.price_detail,
+            dip=dip.facts if dip else "",
+            flags=[[item.text, item.link] for item in check.flags],
+            look=[[item.text, item.link] for item in check.look],
+            checked=check.checked, unchecked=check.unchecked,
+            serious_news=serious_news, notes=result.notes)
+        save(data / "results" / symbol / f"{today}.json", json.dumps(vars(report), ensure_ascii=False, indent=1))
+        reports.append(report)
+    return Outcome(reports, index_day, warnings, failed)

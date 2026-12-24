@@ -62,6 +62,14 @@ def industries(folder):
     return {row["Symbol"].strip(): row["Industry"].strip() for row in _rows(path)}
 
 
+def company_names(folder):
+    """{NSE symbol: company name} for Nifty 500 companies, or {} if the list isn't saved."""
+    path = folder / "ind_nifty500list.csv"
+    if not path.exists():
+        return {}
+    return {row["Symbol"].strip(): row["Company Name"].strip() for row in _rows(path) if row.get("Company Name")}
+
+
 def index_ratios(folder):
     """(date, {lower-case index name: {"P/E": x, "P/B": y}}) from the newest ind_close_all_DDMMYYYY.csv.
 

@@ -13,7 +13,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from analyser import __main__ as command
-from analyser import dips, names, news, prices, redflags
+from analyser import dips, names, news, prices, redflags, report
 from analyser.banks import BankFigures, read_banks
 from analyser.market import index_ratios, sector_ratio
 from analyser.scorecard import Result, hold_back, latest_due_quarter, rate
@@ -353,7 +353,7 @@ class PriceTest(FolderTest):
         _, problems = self.update(["ODD", "DEMO"], {
             "ODD.BSE": unknown, "DEMO.BSE": stock_reply(), 1: '{"data": []}', 2: fund_reply(), 3: OSError("offline")},
             funds=[1, 2, 3])
-        self.assertEqual({path.name for path in self.folder.iterdir()}, {"DEMO.csv", "2.json"})
+        self.assertEqual({path.name for path in self.folder.iterdir()}, {"DEMO.csv", "ODD.csv", "2.json"})
         self.assertEqual(len(problems), 3)
 
     def test_prices_over_a_week_old_are_not_used(self):
@@ -554,7 +554,7 @@ class CommandTest(NseFilesTest):
     def run_command(self):
         output = io.StringIO()
         with (patch("sys.argv", ["analyser", "--data", str(self.data)]), patch.object(command, "date") as clock,
-              patch.object(command, "parse_export", return_value=make_company(price=100)),
+              patch.object(report, "parse_export", return_value=make_company(price=100)),
               contextlib.redirect_stdout(output)):
             clock.today.return_value = TODAY
             command.main()
@@ -634,31 +634,33 @@ def write_export(path, rows):
         z.writestr("xl/worksheets/sheet1.xml", f"<worksheet {main}><sheetData>{''.join(xml_rows)}</sheetData></worksheet>")
 
 
+YEARS = [None, 45382, 45747, 46112]  # 31 March 2024, 2025, 2026
+EXPORT = {  # a young company's, so the first year is blank
+    1: ["COMPANY NAME", "DEMO & CO LTD"],
+    8: ["Current Price", 500],
+    9: ["Market Capitalization", 1000],
+    15: ["PROFIT & LOSS"],
+    16: ["Report Date", *YEARS],
+    17: ["Sales", None, 100, 120, 140],
+    40: ["Quarters"],
+    41: ["Report Date", 46022, 46112],
+    42: ["Net profit", 4, 5],
+    55: ["BALANCE SHEET"],
+    56: ["Report Date", *YEARS],
+    57: ["Reserves", None, 50, 60, 70],
+    80: ["CASH FLOW:"],
+    81: ["Report Date", *YEARS],
+    82: ["Cash from Operating Activity", None, 8, 9, 10],
+    90: ["PRICE:", None, 200, 210, 220],
+    93: ["Adjusted Equity Shares in Cr", None, 1, 1, 2],
+}
+
+
 class ScreenerTest(unittest.TestCase):
     def test_young_company_with_blank_leading_years_stays_aligned(self):
-        years = [None, 45382, 45747, 46112]  # 31 March 2024, 2025, 2026
-        rows = {
-            1: ["COMPANY NAME", "DEMO & CO LTD"],
-            8: ["Current Price", 500],
-            9: ["Market Capitalization", 1000],
-            15: ["PROFIT & LOSS"],
-            16: ["Report Date", *years],
-            17: ["Sales", None, 100, 120, 140],
-            40: ["Quarters"],
-            41: ["Report Date", 46022, 46112],
-            42: ["Net profit", 4, 5],
-            55: ["BALANCE SHEET"],
-            56: ["Report Date", *years],
-            57: ["Reserves", None, 50, 60, 70],
-            80: ["CASH FLOW:"],
-            81: ["Report Date", *years],
-            82: ["Cash from Operating Activity", None, 8, 9, 10],
-            90: ["PRICE:", None, 200, 210, 220],
-            93: ["Adjusted Equity Shares in Cr", None, 1, 1, 2],
-        }
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "DEMO.xlsx"
-            write_export(path, rows)
+            write_export(path, EXPORT)
             company = parse_export(path)
         self.assertEqual((company.name, company.price), ("DEMO & CO LTD", 500))
         self.assertEqual(company.years, [date(2024, 3, 31), date(2025, 3, 31), date(2026, 3, 31)])
