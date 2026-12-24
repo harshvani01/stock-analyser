@@ -133,6 +133,12 @@ thead th {
   white-space: nowrap;
 }
 
+@media (min-width: 40rem) {
+  tbody th {
+    white-space: nowrap;
+  }
+}
+
 td small {
   margin-left: 0.5rem;
 }

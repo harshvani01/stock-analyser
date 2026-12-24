@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from itertools import pairwise
 
 from .prices import MAX_AGE
-from .scorecard import results_due
+from .scorecard import next_quarter, percent_change, results_due
 
 WINDOW = timedelta(weeks=13)  # how far back to look for the high
 DIP = 10  # % below that high
@@ -35,12 +35,8 @@ class Dip:
     rally: int = 0  # % rise over WINDOW, if it's at least RALLY
 
 
-def _percent(before, after):
-    return round(100 * (after / before - 1))
-
-
 def _moves(weeks):
-    return [Move(a.day, b.day, _percent(a.adjusted, b.adjusted)) for a, b in pairwise(weeks)]
+    return [Move(a.day, b.day, percent_change(a.adjusted, b.adjusted)) for a, b in pairwise(weeks)]
 
 
 def _odd(moves):
@@ -56,12 +52,12 @@ def _below_highs(weeks, high):
     latest = weeks[-1]
     digits = 0 if latest.close >= 100 else 2
     text = f"₹{latest.close:,.{digits}f} on {latest.day:%d %b} is "
-    fall = _percent(high.adjusted, latest.adjusted)
+    fall = percent_change(high.adjusted, latest.adjusted)
     text += f"{-fall}% below its 3-month high ({high.day:%d %b})" if fall else "at its 3-month high"
     year = [week for week in weeks if week.day >= latest.day - timedelta(weeks=52)]
     top = _highest(year)
     if len(year) < len(weeks) and top.adjusted > high.adjusted and not _odd(_moves(year)):
-        text += f" and {-_percent(top.adjusted, latest.adjusted)}% below its one-year high ({top.day:%d %b})"
+        text += f" and {-percent_change(top.adjusted, latest.adjusted)}% below its one-year high ({top.day:%d %b})"
     return text
 
 
@@ -72,7 +68,7 @@ def _change(fund, move):
         return fund[i - 1][1] if i and day - fund[i - 1][0] <= MAX_AGE else None
 
     before, after = level(move.start), level(move.end)
-    return None if None in (before, after) or fund[-1][0] < move.end else _percent(before, after)
+    return None if None in (before, after) or fund[-1][0] < move.end else percent_change(before, after)
 
 
 def _explains(change, move):
@@ -96,12 +92,12 @@ def find(weeks, indexes):
                    sharp_fall=any(move.percent < 0 and move.end > recent for move in odd))
 
     high = _highest(window)
-    fall = Move(high.day, latest.day, _percent(high.adjusted, latest.adjusted))
+    fall = Move(high.day, latest.day, percent_change(high.adjusted, latest.adjusted))
     sharp = [move for move in moves if move.start >= high.day and move.percent <= -SHARP_WEEK]
     just_fell = any(move.end > recent for move in sharp)
     facts = _below_highs(weeks, high)
     if fall.percent > -(SHARP_DIP if just_fell else DIP):
-        rise = _percent(window[0].adjusted, latest.adjusted)
+        rise = percent_change(window[0].adjusted, latest.adjusted)
         return Dip(f"none: {facts}", rally=rise if rise >= RALLY else 0)
 
     falls = [fall, *sharp]
@@ -165,6 +161,8 @@ def message(company, result, check, dip, serious_news=False):
     elif serious_news:
         lines = [f"Strong business, and {down}, so this is probably just a dip, "
                  "unless the serious news below says otherwise."]
+    elif result.weaker_quarter:
+        lines = [f"Strong business, and {down}, so this is probably just a dip, but look at its latest quarter first."]
     elif dip.cause == "market":
         lines = [f"Strong company, just a dip. The fundamentals are strong, {down} and no red flags were found, "
                  "so don't worry."]
@@ -173,11 +171,12 @@ def message(company, result, check, dip, serious_news=False):
                  "but check whether the sector's problem will last."]
     if dip.why:
         lines.append(dip.why)
+    if strong and result.weaker_quarter:
+        lines.append("Its latest quarter was weaker than the same one a year earlier (see below).")
     if strong and expensive:
         lines.append("It's still expensive, so wait before you buy more.")
     if strong and down and not check.flags:
-        # 100 days after a quarter ends is always in the month after the next one ends.
-        next_end = (company.quarters[-1] + timedelta(days=100)).replace(day=1) - timedelta(days=1)
-        lines.append(f"Rethink if the {next_end:%B}-quarter results (due by {results_due(next_end):%d %b %Y}) "
-                     "show profit falling.")
+        end = next_quarter(company.quarters[-1])
+        lines.append(f"Rethink if the {end:%B}-quarter results (due by {results_due(end):%d %b %Y}) "
+                     f"show profit falling{' again' if result.weaker_quarter else ''}.")
     return lines

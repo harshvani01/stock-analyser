@@ -1,6 +1,7 @@
 """Fundamentals scorecard and base call. Tune the cut-offs below."""
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
+from operator import sub
 from statistics import mean, median
 
 GROWTH_STRONG, GROWTH_WEAK = 0.12, 0.05  # yearly revenue and profit growth
@@ -17,6 +18,12 @@ CAPITAL_STRONG, CAPITAL_WEAK = 16, 13  # total capital adequacy ratio, %
 EXPENSIVE, CHEAP = 1.3, 0.8  # P/E (P/B for banks) against own 5-year median and sector
 MIN_CHANGE, MAX_CHANGE = 0.75, 1.33  # price now / price in the export; outside these, it may be a bonus or split
 LENDER_INTEREST_SHARE = 0.25  # interest / sales, used when industry is unknown
+
+# These rows only add information. They never change the call.
+QUARTER_FALL = 5  # %; if the latest quarter's profit fell this much on a year earlier, a dip message says so
+ONE_OFF = 0.1  # change in other income / profit before tax a year earlier; from here on, profit is shown without it too
+TARGET_RETURN, HORIZON = 0.12, 10  # "Growth needed" is for this return a year, over this many years
+END_PE = 20  # the P/E it assumes by then, or the stock's own 5-year median if that's lower
 
 STRONG, OK, WEAK = "Strong", "OK", "Weak"
 
@@ -36,6 +43,7 @@ class Result:
     own: str = "No call"
     watch: str = "No call"
     held_back: str = ""
+    weaker_quarter: bool = False  # than the same quarter a year earlier
     areas: list = field(default_factory=list)
     notes: list = field(default_factory=list)
 
@@ -123,13 +131,17 @@ def cash_quality(company, years):
     return Area("Cash", rating, f"operating cash is {ratio:.2f}x profit over {years}y")
 
 
+def _growth_per_share(company, years):
+    profit = company.annual["Net profit"]
+    return _cagr([p / s if p is not None and s else None for p, s in zip(profit, company.shares)], years)
+
+
 def bank_growth(company, years):
     """Growth per share, because a merger inflates a bank's total profit."""
-    profit = company.annual["Net profit"]
-    if profit[-1] is not None and profit[-1] <= 0:
+    latest = company.annual["Net profit"][-1]
+    if latest is not None and latest <= 0:
         return Area("Growth", WEAK, "latest year made a loss")
-    per_share = [p / s if p is not None and s else None for p, s in zip(profit, company.shares)]
-    rate_a_year = _cagr(per_share, years)
+    rate_a_year = _growth_per_share(company, years)
     if rate_a_year is None:
         return Area("Growth", None, "not enough data, or a loss in the first year")
     rating = STRONG if rate_a_year >= GROWTH_STRONG else WEAK if rate_a_year < GROWTH_WEAK else OK
@@ -200,17 +212,23 @@ def _compare(name, ratio, digits, history, sector):
     return "Fair", detail
 
 
-def valuation(company, sector=None):
+def _pe(company):
+    """(P/E on the last four quarters' profit or None, the P/E at the end of each of the last 5 years)"""
     last_four = company.quarterly["Net profit"][-4:]
     if len(last_four) < 4 or None in last_four or sum(last_four) <= 0:
-        return None, "no profit over the last four quarters"
-    pe = company.market_cap / sum(last_four)
-
+        return None, []
     history = [
         price / (profit / shares)
         for price, shares, profit in zip(company.prices[-5:], company.shares[-5:], company.annual["Net profit"][-5:])
         if price and shares and profit and profit > 0
     ]
+    return company.market_cap / sum(last_four), history
+
+
+def valuation(company, sector=None):
+    pe, history = _pe(company)
+    if pe is None:
+        return None, "no profit over the last four quarters"
     return _compare("P/E", pe, 1, history, sector)
 
 
@@ -227,6 +245,56 @@ def bank_valuation(company, sector=None):
     return _compare("P/B", company.market_cap / net_worth, 2, history, sector)
 
 
+def percent_change(before, after):
+    return round(100 * (after / before - 1))
+
+
+def _months(quarter_end):
+    """Like "July to September 2026"."""
+    return f"{quarter_end.replace(day=1) - timedelta(days=45):%B} to {quarter_end:%B %Y}"
+
+
+def _profit_change(before, after, kind=""):
+    """(like "profit +10%", or in words if there was a loss; whether it got worse by at least QUARTER_FALL)"""
+    if before > 0 and after > 0:
+        change = percent_change(before, after)
+        return f"profit{kind} {change:+d}%", change <= -QUARTER_FALL
+    earlier, now = (f"a {'profit' if amount > 0 else 'loss'}{kind} of ₹{abs(amount):,.{int(abs(amount) < 10)}f} crore"
+                    for amount in (before, after))
+    return f"{now} instead of {earlier}", after < before
+
+
+def latest_quarter(company, is_bank):
+    """(an Area comparing it with the same quarter a year earlier, whether it was weaker). (None, False) if it can't."""
+    quarters = company.quarters
+    year_ago = next((i for i, day in enumerate(quarters)
+                     if (day.year + 1, day.month) == (quarters[-1].year, quarters[-1].month)), None)
+
+    def pair(name):
+        """That row's amounts a year earlier and now, or None if either is missing."""
+        values = company.quarterly.get(name)
+        amounts = (values[year_ago], values[-1]) if values and year_ago is not None else (None,)
+        return None if None in amounts else amounts
+
+    profit, revenue, interest = pair("Net profit"), pair("Sales"), pair("Interest")
+    if not profit:
+        return None, False
+    if is_bank:
+        revenue = revenue and interest and tuple(map(sub, revenue, interest))
+    text, weaker = _profit_change(*profit)
+    if revenue and min(revenue) > 0:
+        text = f"{'net interest income' if is_bank else 'revenue'} {percent_change(*revenue):+d}%, {text}"
+    detail = f"{_months(quarters[-1])}, compared with a year earlier: {text}"
+
+    # A bank's other income is mostly fees, which are part of its normal business.
+    total, other = pair("Profit before tax"), pair("Other Income")
+    if not is_bank and total and other and abs(other[1] - other[0]) >= ONE_OFF * abs(total[0]):
+        text, worse = _profit_change(*map(sub, total, other), " before tax")
+        detail += f". Without other income, which can include one-offs: {text}"
+        weaker = weaker or worse
+    return Area("Latest quarter", None, detail), weaker
+
+
 def results_due(quarter_end):
     """The deadline for a quarter's results: 45 days, or 60 for March."""
     return quarter_end + timedelta(days=60 if quarter_end.month == 3 else 45)
@@ -239,6 +307,34 @@ def latest_due_quarter(today):
             end = date(year, month, day)
             if today > results_due(end):
                 return end
+
+
+def next_quarter(quarter_end):
+    """When the quarter after it ends. 100 days later is always in the month after that."""
+    return (quarter_end + timedelta(days=100)).replace(day=1) - timedelta(days=1)
+
+
+def next_results(company, is_bank):
+    end = next_quarter(company.quarters[-1])
+    return Area("Next results", None, f"{_months(end)}, due by {results_due(end):%d %b %Y}. Get a new Screener export "
+                                      f"then{', and add its new ratios' if is_bank else ''}")
+
+
+def growth_needed(company, years):
+    """How fast profit has to grow for the price to earn TARGET_RETURN a year, dividends included. None if unknown."""
+    pe, history = _pe(company)
+    if pe is None:
+        return None
+    end_pe = min(END_PE, median(history)) if len(history) >= 3 else END_PE
+    profit = sum(filter(None, company.annual["Net profit"][-years:]))
+    paid_out = sum(filter(None, company.annual.get("Dividend Amount", [])[-years:])) / profit if profit > 0 else 0
+    needed = (1 + TARGET_RETURN - min(paid_out, 1) / pe) * (pe / end_pe) ** (1 / HORIZON) - 1
+    grow = f"has to grow about {needed:.0%} a year for {HORIZON} years" if needed >= 0.005 else "doesn't have to grow"
+    detail = f"to return {TARGET_RETURN:.0%} a year from this price, profit {grow}"
+    past = _growth_per_share(company, years)
+    if past is not None:
+        detail += f". Profit per share {past:+.0%} a year over {years}y"
+    return Area("Growth needed", None, detail)
 
 
 def is_lender(company, industry):
@@ -283,16 +379,19 @@ def rate(company, today, industry=None, sector=None, bank=None, close=None):
     else:
         areas = [growth(company, years), returns(company, years), debt(company), cash_quality(company, years)]
         price, price_detail = valuation(company, sector)
+    needed = growth_needed(company, years)
     if not MIN_CHANGE < change < MAX_CHANGE:
         price, price_detail = None, (f"it was ₹{company.price:,.0f} in the export and is ₹{close:,.0f} now, so export "
                                      "the file again in case there was a bonus or split")
+        needed = None
     result = Result(overall(areas), price, price_detail, areas=areas)
     result.own, result.watch = base_call(result.business, result.price)
     if close and not company.price:
         result.notes.append("The export has no share price, so the P/E or P/B is from the day you exported it.")
 
     due = latest_due_quarter(today)
-    if not company.quarters or company.quarters[-1] < due:
+    up_to_date = bool(company.quarters) and company.quarters[-1] >= due
+    if not up_to_date:
         result.own = result.watch = "No call"
         result.notes.append(
             f"File is out of date: results for the quarter to {due:%d %b %Y} should be out. Download it again.")
@@ -300,6 +399,10 @@ def rate(company, today, industry=None, sector=None, bank=None, close=None):
         result.own = result.watch = "No call"
         result.notes.append(f"The bank figures are for the quarter to {bank.quarter_end:%d %b %Y}. "
                             f"Add the ones for the quarter to {due:%d %b %Y} or later.")
+
+    latest, result.weaker_quarter = latest_quarter(company, bank is not None)
+    upcoming = next_results(company, bank is not None) if up_to_date else None
+    result.areas += [row for row in (latest, upcoming, needed) if row]
     return result
 
 

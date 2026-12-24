@@ -69,11 +69,11 @@ def format_report(result, found, thread):
         lines.append(f"  {result.held_back}")
     if result.serious_news:
         lines.append("  Some recent headlines sound serious. Read them below before you act.")
-    lines += [f"    {name:<11}{rating or '-':<8}{detail}" for name, rating, detail in result.areas]
+    lines += [f"    {name:<15}{rating or '-':<8}{detail}" for name, rating, detail in result.areas]
     if result.price_detail:
-        lines.append(f"    {'Price':<19}{result.price_detail}")
+        lines.append(f"    {'Price':<23}{result.price_detail}")
     if result.dip:
-        lines.append(f"    {'Dip':<19}{result.dip}")
+        lines.append(f"    {'Dip':<23}{result.dip}")
     lines += [*format_checks(result), *format_news(found), *format_opinions(thread),
               "  Look further", *_format_items((item.text, item.link) for item in found.further)]
     lines += [f"  Note: {note}" for note in result.notes]

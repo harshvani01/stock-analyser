@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import unittest
 import zipfile
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -50,6 +51,19 @@ def make_company(**changes):
     return Company(**fields)
 
 
+def five_quarters(**amounts):
+    """Fields for make_company, with each row's amounts in the first quarter and the same one a year later."""
+    names = {"sales": "Sales", "interest": "Interest", "other": "Other Income", "before_tax": "Profit before tax",
+             "profit": "Net profit"}
+    ends = [date(2025, 9, 30), date(2025, 12, 31), date(2026, 3, 31), date(2026, 6, 30), date(2026, 9, 30)]
+    return dict(quarters=ends,
+                quarterly={names[row]: [before, 60, 60, 60, now] for row, (before, now) in amounts.items()})
+
+
+def details(result):
+    return {area.name: area.detail for area in result.areas}
+
+
 class ScorecardTest(unittest.TestCase):
     def test_strong_cheap_business_is_a_buy(self):
         result = rate(make_company(), TODAY, "Information Technology", ("Nifty IT", 20))
@@ -70,6 +84,7 @@ class ScorecardTest(unittest.TestCase):
         company = make_company(quarters=[date(2025, 9, 30), date(2025, 12, 31), date(2026, 3, 31), date(2026, 6, 30)])
         result = rate(company, TODAY)
         self.assertEqual((result.own, result.watch), ("No call", "No call"))
+        self.assertNotIn("Next results", details(result))
         # March-quarter results get 60 days, so they aren't due in mid-May.
         self.assertEqual(latest_due_quarter(date(2027, 5, 15)), date(2026, 12, 31))
 
@@ -81,6 +96,41 @@ class ScorecardTest(unittest.TestCase):
         self.assertEqual(rate(company, TODAY, close=120).price_detail, "P/E 18.0 vs own 5y median 20.0")
         halved = rate(company, TODAY, close=50)  # a crash or a bonus, so it mustn't look cheap
         self.assertEqual((halved.price, halved.watch), (None, "Wait"))
+        self.assertNotIn("Growth needed", details(halved))
+
+    def test_latest_quarter_is_compared_with_the_same_one_a_year_earlier(self):
+        cases = {
+            "steady growth": (dict(sales=(100, 104), profit=(10, 11)), "earlier: revenue +4%, profit +10%", False),
+            "a small fall": (dict(profit=(100, 96)), "profit -4%", False),
+            "a bigger fall": (dict(profit=(100, 95)), "profit -5%", True),
+            "less other income": (dict(profit=(100, 90), before_tax=(130, 117), other=(30, 15)), "tax +2%", True),
+            "a one-off gain": (dict(profit=(100, 105), before_tax=(130, 137), other=(10, 30)), "tax -11%", True),
+            "a loss": (dict(profit=(30, -12)), "a loss of ₹12 crore instead of a profit of ₹30 crore", True),
+            "a smaller loss": (dict(profit=(-30, -2.5)), "a loss of ₹2.5 crore instead of a loss of ₹30 crore", False),
+        }
+        for name, (amounts, expected, weaker) in cases.items():
+            with self.subTest(name):
+                result = rate(make_company(**five_quarters(**amounts)), TODAY)
+                self.assertTrue(details(result)["Latest quarter"].endswith(expected))
+                self.assertEqual("Without other income" in details(result)["Latest quarter"], "other" in amounts)
+                self.assertEqual(result.weaker_quarter, weaker)
+
+        gap = five_quarters(profit=(100, 50))
+        gap["quarters"][0] = date(2025, 6, 30)
+        self.assertNotIn("Latest quarter", details(rate(make_company(**gap), TODAY)))
+
+    def test_growth_needed_depends_on_the_pe_and_dividends(self):
+        half_paid_out = {"Dividend Amount": [5, 5.75, 6.6, 7.6, 8.75, 10.05]}
+        cases = [
+            (dict(), "about 9% a year for 10 years. Profit per share +15% a year over 5y"),  # P/E 15, usually 20
+            (dict(market_cap=800), "about 20% a year"),  # P/E 40
+            (dict(market_cap=200, prices=[p * 10 for p in (10, 11.5, 13.2, 15.2, 17.5, 20.1)]), "about 12% a year"),
+            (dict(annual=half_paid_out), "about 6% a year"),
+            (dict(market_cap=60, annual=half_paid_out), "profit doesn't have to grow"),  # P/E 3
+        ]
+        for changes, expected in cases:
+            with self.subTest(expected):
+                self.assertIn(expected, details(rate(make_company(**changes), TODAY))["Growth needed"])
 
 
 def make_bank(**annual):
@@ -101,7 +151,7 @@ class BankTest(unittest.TestCase):
 
     def test_bank_is_rated_on_bank_measures_and_price_to_book(self):
         result = rate(make_bank(), TODAY, "Financial Services", ("Nifty Bank", 1.5), self.FIGURES)
-        self.assertEqual({a.name: a.rating for a in result.areas},
+        self.assertEqual({a.name: a.rating for a in result.areas if a.rating},
                          {"Growth": "OK", "Returns": "Strong", "Bad loans": "Strong", "Capital": "Strong"})
         self.assertEqual((result.business, result.price, result.watch), ("Strong", "Fair", "Buy"))
         self.assertEqual(result.price_detail, "P/B 2.00 vs own 5y median 2.00 vs Nifty Bank 1.50")
@@ -111,6 +161,15 @@ class BankTest(unittest.TestCase):
         result = rate(company, TODAY, bank=self.FIGURES)
         self.assertEqual({a.name: a.rating for a in result.areas}["Returns"], "Weak")
         self.assertEqual(result.business, "Weak")
+
+    def test_bank_quarter_shows_net_interest_income(self):
+        company = replace(make_bank(), **five_quarters(sales=(100, 130), interest=(60, 86), profit=(10, 11),
+                                                       before_tax=(13, 15), other=(2, 9)))
+        result = rate(company, TODAY, bank=self.FIGURES)
+        self.assertEqual(details(result)["Latest quarter"], "July to September 2026, compared with a year earlier: "
+                                                            "net interest income +10%, profit +10%")
+        self.assertEqual(details(result)["Next results"], "October to December 2026, due by 14 Feb 2027. "
+                                                          "Get a new Screener export then, and add its new ratios")
 
     def test_bank_figures_for_the_wrong_quarter_give_no_call(self):
         for quarter_end in (date(2026, 6, 30), date(2027, 9, 30)):  # one quarter behind, and a mistyped year
@@ -203,9 +262,9 @@ class RedFlagTest(NseFilesTest):
             ("look", "Resignation of Director/KMP/SMP", "Resignation of Director/KMP/SMP"),
             ("look", "Cessation", "Cessation of Mr B as Managing Director of the company"),
             ("look", "General Updates", "an internal review of a business arrangement"),
+            ("look", "Credit Rating- Revision", "upgrade of its Issuer Default Rating"),
             (None, "Resignation", "Resignation of Mr B as Non- Executive, Non- Independent Director of the company"),
             (None, "Resignation", "Resignation of Mr D as Company Secretary of the company"),
-            (None, "Credit Rating- Revision", "upgrade of its Issuer Default Rating"),
             (None, "News Verification", news + '"Fire at Demo\'s coal-fired plant halts output".'),
         ]
         for expected, kind, text in cases:
@@ -409,6 +468,8 @@ class DipTest(unittest.TestCase):
             ("Strong", "Fair", "market", unfinished, "Finish the red-flag checks below"),
             ("Strong", "Fair", "sector", clean, "its whole sector is down"),
             ("Strong", "Fair", "market with serious news", clean, "unless the serious news below says otherwise"),
+            ("Strong", "Fair", "market with a weaker quarter", clean, "a dip, but look at its latest quarter first"),
+            ("Strong", "Fair", "own with a weaker quarter", clean, "Its latest quarter was weaker"),
             ("Strong", "Fair", "own", clean, "look into this before you buy more"),
             ("Strong", "Fair", "unclear", clean, "can't tell whether it's just a dip"),
             ("Strong", "Expensive", "", clean, "Good company, pricey stock."),
@@ -419,10 +480,11 @@ class DipTest(unittest.TestCase):
         ]
         for business, price, cause, check, expected in cases:
             with self.subTest(business=business, price=price, cause=cause, check=check):
-                result = Result(business, price, watch="No call" if business == "No call" else "")
-                cause, _, serious_news = cause.partition(" with ")
+                cause, _, extra = cause.partition(" with ")
+                result = Result(business, price, watch="No call" if business == "No call" else "",
+                                weaker_quarter=extra == "a weaker quarter")
                 dip = dips.Dip("", cause, rally=0 if cause else 12)
-                text = " ".join(dips.message(make_company(), result, check, dip, bool(serious_news)))
+                text = " ".join(dips.message(make_company(), result, check, dip, extra == "serious news"))
                 self.assertIn(expected, text)
                 self.assertEqual(bool(text), bool(expected))
                 self.assertEqual("don't worry" in text, expected == "Strong company, just a dip.")

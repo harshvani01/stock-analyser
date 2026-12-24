@@ -208,7 +208,8 @@ def stock(symbol, item, result, found, thread, history, bank, busy, problem, typ
         _result(result, found, editable and _opinions(symbol, thread, typed)) if result else
         tag("p", "It hasn't been checked yet."),
         history and [tag("h2", "Past results"), tag("div", _results("Day", [
-            (tag("a", _day(old.day), href=stock_url(symbol, old.day)), old) for old in history]), class_="history")],
+            (tag("a", tag("time", _day(old.day)), href=stock_url(symbol, old.day)), old) for old in history]),
+            class_="history")],
         files if editable and item.export else None,
         editable and _bank_form(symbol, item, result, bank, typed),
         editable and tag("details", tag("summary", "Stop tracking"),

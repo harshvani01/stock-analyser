@@ -86,13 +86,19 @@ Three things lower "Buy" to "Wait" and "Hold, OK to add" to "Hold, don't add". N
 - a red-flag check that isn't complete
 - an unexplained sharp fall in the last 4 weeks (see [Dips](#dips))
 
+Three more rows only add information. They never change the call:
+
+- **Latest quarter**: revenue and profit against the same quarter a year earlier. For a bank, it's net interest income and profit. If other income changed a lot, it also shows profit before tax without it, because that's where one-off gains and losses end up.
+- **Next results**: when they're due, which is when to get a new Screener export.
+- **Growth needed**: how fast profit has to grow for today's price to return 12% a year over 10 years, dividends included, next to how fast it has grown so far. 12% is about what Nifty 50 index funds have returned since 2013. It assumes the P/E ends up at 20, or at the stock's 5-year median if that's lower, and that the last four quarters' profit was normal. So don't rely on it after a one-off gain or loss, or for businesses whose profits swing a lot, such as metals.
+
 Cut-offs are at the top of `analyser\scorecard.py` and `analyser\dips.py`, and red-flag rules at the top of `analyser\redflags.py` and `analyser\news.py`. If a stock's news is missed or isn't about it, change the names in `analyser\names.py`.
 
 ## Dips
 
 A stock is in a dip when it's at least 10% below its highest weekly close of the last 13 weeks. If it fell 8% or more in one of the last 4 weeks, being 8% below is enough.
 
-The fall is then compared with index funds for the stock's sector and the whole market. For a Strong business whose red-flag checks are complete and clear, and with no serious headline, it says:
+The fall is then compared with index funds for the stock's sector and the whole market. For a Strong business whose red-flag checks are complete and clear, with no serious headline and no weaker quarter, it says:
 
 | What else fell | Message |
 |---|---|
@@ -101,6 +107,7 @@ The fall is then compared with index funds for the stock's sector and the whole 
 | Neither, or much less than the stock | Strong so far, but look into this before you buy more. |
 
 - An index explains a fall if it fell at least half as much and the gap is under 10 percentage points. It also has to explain every week in which the stock fell 8% or more.
+- A quarter is weaker if profit was at least 5% lower than a year earlier, with or without other income. The message is then "probably just a dip, but look at its latest quarter first".
 - The sector is checked first. A stock that falls much more than its sector needs a look, even if the whole market is down.
 - A week's fall of 8% or more that isn't explained holds back a "Buy" for 4 weeks, or until the stock is out of the dip.
 - A Weak business in a dip gets "Avoid it, or consider selling". If it's up 10% or more in 13 weeks, the message says the business doesn't back the rally.
@@ -125,7 +132,7 @@ These count as red flags, from the last 12 months:
 - More than 25% of the promoters' shares are pledged or otherwise tied up.
 - RBI or SEBI took a serious step against the company, such as restricting its business, cancelling a licence or passing an interim order (see [News](#news)).
 
-"Worth a look" lists vaguer filings, such as orders, litigation, legal reviews and resignations with no name. They don't change the call.
+"Worth a look" lists vaguer filings, such as orders, litigation, credit-rating changes, legal reviews and resignations with no name. They don't change the call.
 
 The rules only match words, so open the filing before you act. For example, a company that was the victim of a fraud is flagged too. They also miss "Rumour Verification" filings, whose summaries rarely say what the rumour was.
 
@@ -158,6 +165,7 @@ Reddit's posts aren't shown, because Reddit has to approve each program that rea
 
 - Rules for NBFCs, insurers and other financial companies
 - Groww holdings and a morning email
+- A track record that shows how past calls did against the market. Every day's results are already saved, so it can go back to your first check
 
 ## Tests and publishing
 

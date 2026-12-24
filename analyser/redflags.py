@@ -37,7 +37,8 @@ SERIOUS_NEWS = re.compile(
 
 # Worth a look: types whose text rarely says what happened, and words in any other filing.
 VAGUE_TYPE = re.compile(
-    r"orders passed|litigation|change in auditors|insolvency|key licenses|disclosure of material issue", re.I)
+    r"orders passed|litigation|change in auditors|insolvency|key licenses|disclosure of material issue"
+    r"|credit rating ?- ?revision", re.I)
 REVIEW_WORDS = re.compile(
     r"law firm|legal review|internal (?:review|investigation|enquiry|inquiry)|forensic|whistle|search and seizure", re.I)
 
