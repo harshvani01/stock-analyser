@@ -2,52 +2,62 @@
 
 Personal, long-term research on NSE stocks. It rates a company's fundamentals, looks for red flags in its filings and in RBI and SEBI announcements, lists recent headlines, and tells you whether a fall in the price looks like just a dip.
 
-It downloads prices, announcements and headlines. You save the other files yourself, because NSE's terms ban automated downloads and Screener has no API.
+It's a web page that runs on your own computer. It checks your stocks every morning and keeps the past results.
+
+## Run it
+
+You need [Docker](https://docs.docker.com/get-started/get-docker/) or [Podman](https://podman.io). With Podman, type `podman` instead of `docker`.
+
+```
+docker run -d --name stocks -p 127.0.0.1:8000:8000 -v stock-data:/data --restart unless-stopped ghcr.io/harshvani01/stock-analyser
+```
+
+Then open <http://localhost:8000>.
+
+To update it, run these two commands, then the one above again. Your stocks, files and results are kept in the `stock-data` volume.
+
+```
+docker pull ghcr.io/harshvani01/stock-analyser
+docker rm -f stocks
+```
+
+- The page has no login. Keep the `127.0.0.1` part, which stops other computers from opening it.
+- It starts again whenever Docker does. With Podman on Windows or a Mac, run `podman machine start` and `podman start stocks` after restarting your computer.
+- `docker exec stocks python -m analyser --data /data` checks your stocks and prints the results in the terminal.
+- Run your own copy instead of sharing one. Screener, Alpha Vantage and BusinessLine only allow personal use.
+
+To run it without a container, install [uv](https://docs.astral.sh/uv/) and run this from this folder:
+
+```
+uv run --python 3.12 --no-project python -m analyser.web
+```
+
+It then keeps everything in `data\`, which git ignores, so your key and Screener's data don't get shared.
 
 ## Use
 
-1. On [screener.in](https://www.screener.in) (free account), open a company and click **Export to Excel**.
-2. Save it as `data\screener\<NSE symbol>.xlsx`, for example `data\screener\TCS.xlsx`.
-3. For a bank, also add its figures to `data\banks.csv` (see [Banks](#banks)).
-4. To compare with the sector, save two NSE files in `data\nse`, keeping their names:
-   - `ind_close_all_<date>.csv`: **Daily Snapshot (csv)** on [All Reports](https://www.nse.in/all-reports). Save a new one each month.
-   - `ind_nifty500list.csv`: **Download List of Nifty 500 Stocks (.csv)** on the [Nifty 500 page](https://www.nse.in/static/products-services/indices-nifty500-index).
-5. For the [red-flag checks](#red-flags), save these in `data\nse` under any name:
-   - Each company's filings: on [Announcements](https://www.nse.in/companies-listing/corporate-filings-announcements), pick **Equity**, type the company, choose **1Y**, then **Download (.csv)**.
-   - Pledged shares, one file for all companies: **Download (.csv)** on [Pledged Data](https://www.nse.in/companies-listing/corporate-filings-pledged-data).
-6. For daily prices and the [dip check](#dips), get a free [Alpha Vantage key](https://www.alphavantage.co/support/#api-key). Save it from this folder in PowerShell:
+1. Add a stock by its NSE symbol and company name. Once you've uploaded the Nifty 500 list, either is enough. [News](#news) from RBI, SEBI and BusinessLine works straight away.
+2. Upload the files below for the rest. You download them yourself, because NSE's terms ban automated downloads and Screener has no API.
+3. For a bank, also type in its [latest ratios](#banks).
+4. For daily prices and the [dip check](#dips), get a free [Alpha Vantage key](https://www.alphavantage.co/support/#api-key) and save it in **Settings**.
 
-   ```
-   Set-Content data\alphavantage_key.txt YOUR_KEY
-   ```
+| File | What it's for | Where to get it | Where to upload it | Get a new one |
+|---|---|---|---|---|
+| Screener export | Fundamentals and price | [screener.in](https://www.screener.in) (free account): open the company, then **Export to Excel** | The stock's page | After each quarter's results |
+| NSE filings | [Red flags](#red-flags) | [Announcements](https://www.nse.in/companies-listing/corporate-filings-announcements): pick **Equity**, type the company, choose **1Y**, then **Download (.csv)** | The stock's page | Every month |
+| Pledged shares | [Red flags](#red-flags) | [Pledged Data](https://www.nse.in/companies-listing/corporate-filings-pledged-data): **Download (.csv)** | Settings | Every 3 months |
+| Index figures | P/E and P/B of each sector | [All Reports](https://www.nse.in/all-reports): **Daily Snapshot (csv)** | Settings | Every month |
+| Nifty 500 list | Company names and sectors | [Nifty 500 page](https://www.nse.in/static/products-services/indices-nifty500-index): **Download List of Nifty 500 Stocks (.csv)** | Settings | Twice a year |
 
-7. From this folder run:
+An outdated Screener export gives "No call". Old filings or pledged shares leave the red-flag checks incomplete, which lowers a "Buy".
 
-   ```
-   uv run --python 3.12 --no-project python -m analyser
-   ```
-
-   Run it every morning, when the previous trading day's stock and fund prices are both out. SEBI's and BusinessLine's feeds only go back a few days, so a longer gap leaves holes in the [news](#news).
-
-Keep the files fresh:
-
-- Screener export: save it again after each quarterly result; an outdated file gives "No call".
-- Filings: at least once a month. Pledged data: at least every 90 days. Older files leave the red-flag checks incomplete, which lowers a "Buy". Overlapping files are fine.
-
-Git ignores `data\`. That keeps your key private, and Screener's terms don't allow sharing its data.
+Your stocks are checked whenever you add something, and every morning at 8:00, when the previous trading day's stock and fund prices are both out. If it was off at 8:00, it checks them a minute after it starts. SEBI's and BusinessLine's feeds only go back a few days, so leaving it off for longer leaves holes in the [news](#news).
 
 ## Banks
 
-Copy a bank's latest ratios from its quarterly results release into `data\banks.csv`:
+On the bank's page, open **Bank figures** and copy the ratios from its latest quarterly results release. `Q2FY27` is July to September 2026. The capital ratio is the total capital adequacy ratio.
 
-```
-symbol,quarter,gross_npa,net_npa,capital_ratio
-HDFCBANK,Q2FY27,1.11,0.37,18.9
-```
-
-`Q2FY27` is July to September 2026. `capital_ratio` is the total capital adequacy ratio. All three ratios are percentages.
-
-A company counts as a bank only if it's in this file. Other financial companies, such as NBFCs and insurers, show "Not rated".
+A company counts as a bank only once you've done this. Other financial companies, such as NBFCs and insurers, show "Not rated".
 
 ## How a call is made
 
@@ -119,7 +129,7 @@ These count as red flags, from the last 12 months:
 
 The rules only match words, so open the filing before you act. For example, a company that was the victim of a fraud is flagged too. They also miss "Rumour Verification" filings, whose summaries rarely say what the rumour was.
 
-"NOT CHECKED" lists what's missing:
+"Not checked" lists what's missing:
 
 - No filings for 60 days, or for the latest 30, counts as a gap. A small company can really be that quiet, and a newly listed one has no older filings, so check its NSE page.
 - NSE's pledged-data file leaves out some companies. Look up "Pledged percentage" on Screener for those.
@@ -139,10 +149,14 @@ A similar name is only "Worth a look", because it may be a group company. Group 
 ## Not built yet
 
 - Rules for NBFCs, insurers and other financial companies
-- Groww holdings, an automatic daily run with an email, Reddit posts
+- Groww holdings, a morning email, Reddit posts
 
-## Tests
+## Tests and publishing
 
 ```
 uv run --python 3.12 --no-project python -m unittest
 ```
+
+Each push to `main` builds the image on GitHub, runs the tests inside it, checks that the page opens, and publishes it as `ghcr.io/harshvani01/stock-analyser:latest`. If a step fails, the published image stays as it was. Each image is also tagged with its full commit ID, so you can go back to an older one.
+
+To build it yourself, run `docker build -t stock-analyser .`

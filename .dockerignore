@@ -1,0 +1,4 @@
+# Only the program goes into the image, never data/.
+*
+!analyser
+**/__pycache__

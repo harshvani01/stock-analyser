@@ -1,0 +1,55 @@
+name: Publish the container image
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+# One at a time, so the newest push is always the last one published.
+concurrency: publish
+
+env:
+  IMAGE: ghcr.io/harshvani01/stock-analyser
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: stock-analyser
+
+      - name: Run the tests inside the image
+        run: docker run --rm -v "$PWD/tests:/app/tests:ro" stock-analyser python -m unittest
+
+      - name: Check that the page opens
+        run: |
+          docker run -d --name stocks -p 127.0.0.1:8000:8000 stock-analyser
+          curl -fsS --retry 10 --retry-delay 1 --retry-all-errors http://localhost:8000 | grep "Add a stock"
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # arm64 is for Macs with Apple chips and Raspberry Pis.
+      - name: Publish
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:${{ github.sha }}
