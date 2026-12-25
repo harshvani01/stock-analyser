@@ -37,7 +37,7 @@ It then keeps everything in `data\`, which git ignores, so your key and Screener
 ## Use
 
 1. Type a company's name or NSE symbol, then pick a suggestion or press **Add**. If several fit, it asks [which one you mean](#finding-a-company). [News](#news) from RBI, SEBI and BusinessLine and [what investors say](#what-investors-say) work straight away.
-2. Upload the files below for the rest. You download them yourself, because NSE's terms ban automated downloads and Screener has no API.
+2. Upload its Screener export, the first file below. Until you do, the stock shows "Not rated". The other files are for the red-flag checks and sector comparisons. You download them all yourself, because NSE's terms ban automated downloads and Screener has no API.
 3. For a bank, also type in its [latest ratios](#banks).
 4. For daily prices and the [dip check](#dips), get a free [Alpha Vantage key](https://www.alphavantage.co/support/#api-key) and save it in **Settings**.
 
@@ -63,9 +63,9 @@ You don't need the exact name. Small spelling mistakes, old names and well-known
 
 ## Banks
 
-On the bank's page, open **Bank figures** and copy the ratios from its latest quarterly results release. `Q2FY27` is July to September 2026. The capital ratio is the total capital adequacy ratio.
+A bank shows "Not rated" until you've added both its Screener export and its latest ratios. Copy the ratios from its quarterly results release into **Bank figures** on its page. `Q2FY27` is July to September 2026. The capital ratio is the total capital adequacy ratio.
 
-A company counts as a bank only once you've done this. Other financial companies, such as NBFCs and insurers, show "Not rated".
+A company counts as a bank only once its ratios are saved. Other financial companies, such as NBFCs and insurers, show "Not rated".
 
 ## How a call is made
 

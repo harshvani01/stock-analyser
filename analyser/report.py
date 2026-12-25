@@ -147,11 +147,11 @@ def _read_nse(folder, today):
         return {}, None, {}, [f"Couldn't read NSE's index files ({error}), so there's no sector comparison."]
     warnings = []
     if not ratios:
-        warnings.append("There's no ind_close_all file, so there's no sector comparison.")
+        warnings.append("There are no index figures (NSE's ind_close_all file), so there's no sector comparison.")
     elif today - day > MAX_INDEX_AGE:
-        warnings.append("The ind_close_all file is over 30 days old. Save a newer one.")
+        warnings.append("The index figures (NSE's ind_close_all file) are over 30 days old. Save newer ones.")
     if ratios and not industries:
-        warnings.append("There's no ind_nifty500list.csv, so only banks get a sector comparison.")
+        warnings.append("There's no Nifty 500 list (ind_nifty500list.csv), so only banks get a sector comparison.")
     return industries, day, ratios, warnings
 
 

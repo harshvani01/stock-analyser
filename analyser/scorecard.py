@@ -386,6 +386,8 @@ def rate(company, today, industry=None, sector=None, bank=None, close=None):
         needed = None
     result = Result(overall(areas), price, price_detail, areas=areas)
     result.own, result.watch = base_call(result.business, result.price)
+    if result.business == "No call":
+        result.notes.append("At least two of its four areas can't be rated, so there's no call.")
     if close and not company.price:
         result.notes.append("The export has no share price, so the P/E or P/B is from the day you exported it.")
 
@@ -394,7 +396,8 @@ def rate(company, today, industry=None, sector=None, bank=None, close=None):
     if not up_to_date:
         result.own = result.watch = "No call"
         result.notes.append(
-            f"File is out of date: results for the quarter to {due:%d %b %Y} should be out. Download it again.")
+            f"Its Screener export is out of date: results for the quarter to {due:%d %b %Y} should be out. "
+            "Download it again.")
     if bank and not due <= bank.quarter_end < today:
         result.own = result.watch = "No call"
         result.notes.append(f"The bank figures are for the quarter to {bank.quarter_end:%d %b %Y}. "

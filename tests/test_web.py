@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from analyser import companies, daily, forum, news, report, web
 
-from .test_analyser import EXPORT, TODAY, NseFilesTest, make_company, write_export
+from .test_analyser import EXPORT, TODAY, NseFilesTest, make_bank, make_company, write_export
 
 
 class Clock(date):
@@ -92,6 +92,35 @@ class WebTest(NseFilesTest):
         self.assertIn("Couldn't read BAD.xlsx ('Sales' is missing)", self.page("/stock/BAD"))
         for text in ("There's no Screener export for it yet", "Resignation of Mr B as Chairman"):
             self.assertIn(text, self.page("/stock/DEMO"))
+        home = self.page("/")
+        self.assertIn("Couldn't read BAD.xlsx ('Sales' is missing), so its fundamentals aren't rated.", home)
+        self.assertEqual(home.count("Not rated"), 2)
+
+    def test_says_what_an_unrated_stock_needs(self):
+        """A bank needs two things, and its page asks for both at once."""
+        for symbol in ("HDFCBANK", "HDFCLIFE"):
+            self.add(symbol, "")
+        self.run_check()
+        for symbol in ("HDFCBANK", "HDFCLIFE"):
+            self.assertIn(f'<a href="/stock/{symbol}">Add its Screener export</a> to rate it.', self.page("/"))
+        page, bank_form = self.page("/stock/HDFCBANK"), '<details open=""><summary>Bank figures'
+        self.assertLess(page.index("Add its Screener export"), page.index(bank_form))
+        self.assertLess(page.index(bank_form), page.index("Red flags"))
+        self.assertNotIn("Bank figures", self.page("/stock/HDFCLIFE"))
+
+        export = io.BytesIO()
+        write_export(export, EXPORT)
+        for symbol in ("HDFCBANK", "HDFCLIFE"):
+            self.request("POST", f"/stock/{symbol}/files", files={"Demo.xlsx": export.getvalue()})
+        with patch.object(report, "parse_export", return_value=make_bank(Interest=[100] * 6)):
+            self.run_check()
+            home = self.page("/")
+            self.assertIn('<a href="/stock/HDFCBANK">Add its bank figures</a> to rate it.', home)
+            self.assertEqual(home.count("Other financial companies need their own rules"), 1)  # HDFC Life isn't a bank
+            self.request("POST", "/stock/HDFCBANK/bank",
+                         {"quarter": "Q2FY27", "gross_npa": "1.2", "net_npa": "0.4", "capital_ratio": "17"})
+            self.run_check()
+        self.assertIn('<span class="badge good">Strong</span>', self.page("/"))
 
     def test_text_from_outside_cannot_add_markup(self):
         self.add("DEMO", "<script>alert(1)</script>")

@@ -124,8 +124,11 @@ def _results(first_title, rows):
         if result.close:
             close = f"\u20b9{result.close:,.2f} on {date.fromisoformat(result.close_day):%d %b}"
         flags = str(len(result.flags)) if result.flags else "None so far" if result.unchecked else "None"
-        lines.append(tag("tr", tag("td", first), [tag("td", _badge(text)) for text in (
-            result.own, result.watch, result.business, result.price or "Unknown")],
+        calls = (result.own, result.watch, result.business, result.price or "Unknown")
+        lines.append(tag(
+            "tr", tag("td", first),
+            tag("td", _badge("Not rated"), colspan=len(calls)) if result.business == "Not rated" else
+            [tag("td", _badge(text)) for text in calls],
             tag("td", close), tag("td", tag("span", flags, class_="badge bad" if result.flags else None))))
     head = tag("thead", tag("tr", [tag("th", title) for title in titles]))
     return tag("div", tag("table", head, tag("tbody", lines)), class_="wide")
@@ -138,7 +141,7 @@ def home(rows, changes, stopped, listed, last, busy, problem, typed):
     """
     stocks = [([tag("a", result.name if result else stock.name or stock.symbol, href=stock_url(stock.symbol)),
                 tag("small", stock.symbol),
-                result and [tag("p", line) for line in result.message[:1]],
+                result and [tag("p", line) for line in [*_needed(stock, result), *result.message[:1]]],
                 tag("p", "Some recent headlines sound serious.") if result and result.serious_news else None], result)
               for stock, result in rows]
     return _page(
@@ -151,6 +154,22 @@ def home(rows, changes, stopped, listed, last, busy, problem, typed):
         stopped and tag("p", "No longer tracked: ",
                         [[", " if i else None, tag("a", symbol, href=stock_url(symbol))]
                          for i, symbol in enumerate(stopped)]))
+
+
+def _is_unrated_bank(result):
+    """Goes by the name, because every bank on NSE has this word in its name and no other company does."""
+    return result.business == "Not rated" and "bank" in result.name.lower().split()
+
+
+def _needed(stock, result):
+    """Lines that say why a stock has no rating or no call. What's missing is added on its own page."""
+    if result.business == "Not rated" and not stock.export:
+        missing = "Screener export"
+    elif _is_unrated_bank(result) and result.export:
+        missing = "bank figures"
+    else:
+        return result.notes if result.watch in ("Not rated", "No call") else []
+    return [[tag("a", f"Add its {missing}", href=stock_url(stock.symbol)), " to rate it."]]
 
 
 def _status(last, busy):
@@ -223,6 +242,8 @@ def stock(symbol, item, result, found, thread, history, bank, busy, problem, typ
     past = result and result.day != history[0].day
     editable = item and not past
     files = editable and _files(symbol, item)
+    bank_form = editable and _bank_form(symbol, item, result, bank, typed)
+    bank_first = result and _is_unrated_bank(result)
     return _page(
         result.name if result else item.name or symbol,
         _problem(problem),
@@ -234,13 +255,14 @@ def stock(symbol, item, result, found, thread, history, bank, busy, problem, typ
         not item and tag("p", "You've stopped tracking this stock. To start again, ",
                          tag("a", "add it", href="/"), ".", class_="notice"),
         files if editable and not item.export else None,
+        bank_form if bank_first else None,
         _result(result, found, editable and _opinions(symbol, thread, typed)) if result else
         tag("p", "It hasn't been checked yet."),
         history and [tag("h2", "Past results"), tag("div", _results("Day", [
             (tag("a", tag("time", _day(old.day)), href=stock_url(symbol, old.day)), old) for old in history]),
             class_="history")],
         files if editable and item.export else None,
-        editable and _bank_form(symbol, item, result, bank, typed),
+        None if bank_first else bank_form,
         editable and tag("details", tag("summary", "Stop tracking"),
                          tag("p", "This deletes its Screener export. Its past results stay."),
                          _form(f"{stock_url(symbol)}/remove", button=f"Stop tracking {symbol}")))
@@ -318,6 +340,8 @@ def _files(symbol, item):
     return tag(
         "section",
         tag("h2", "Update its files" if item.export else "Add its Screener export to rate its fundamentals"),
+        None if item.export else
+        tag("p", "Banks can be rated, but NBFCs, insurers and other financial companies can't yet."),
         _list([
             ["Screener export, for its fundamentals: open ",
              _outside(f"{symbol} on Screener", f"https://www.screener.in/company/{quote(symbol, safe='')}/"),
@@ -330,8 +354,9 @@ def _files(symbol, item):
 
 
 def _bank_form(symbol, item, result, bank, typed):
-    """Only for a bank, or for a company that couldn't be rated, because it may be one."""
-    needed = "quarter" in typed or item.export and not bank and result and result.business == "Not rated"
+    """Only for a bank, or for a company that couldn't be rated with its export, because it may be one."""
+    unrated = result and (_is_unrated_bank(result) or item.export and result.business == "Not rated")
+    needed = "quarter" in typed or unrated and not bank
     if not needed and not bank:
         return None
     saved = bank and (f"Saved now, for the quarter to {bank.quarter_end:%d %b %Y}: gross NPA {bank.gross_npa}%, "
@@ -339,7 +364,8 @@ def _bank_form(symbol, item, result, bank, typed):
     percent = {"type": "number", "min": 0, "max": 100, "step": "any", "required": ""}
     return tag(
         "details", tag("summary", "Bank figures"),
-        tag("p", "Only for a bank. Copy these from its latest quarterly results release."),
+        tag("p", "Only a bank needs these, and it isn't rated without them. Copy them from its latest quarterly "
+                 "results release."),
         tag("p", saved) if saved else None,
         _form(f"{stock_url(symbol)}/bank",
               _field("Quarter", "Q2FY27 is July to September 2026.", name="quarter", value=typed.get("quarter"),
