@@ -2,7 +2,7 @@
 
 Personal, long-term research on NSE stocks. It rates a company's fundamentals, looks for red flags in its filings and in RBI and SEBI announcements, lists recent headlines and what other investors say, and tells you whether a fall in the price looks like just a dip.
 
-It's a web page that runs on your own computer. It checks your stocks every morning and keeps the past results. Everything it uses is free.
+It's a web page that runs on your own computer. It checks your stocks every morning, can email you what's new, and keeps the past results. Everything it uses is free.
 
 ## Run it
 
@@ -41,6 +41,7 @@ It then keeps everything in `data\`, which git ignores, so your key and Screener
 3. For a bank, also type in its [latest ratios](#banks).
 4. For daily prices and the [dip check](#dips), get a free [Alpha Vantage key](https://www.alphavantage.co/support/#api-key) and save it in **Settings**.
 5. If you own any, upload your [holdings](#stocks-you-own) or type them on each stock's page. You then see what they're worth, and only the call that matters to you.
+6. To get the results by email, set up the [morning email](#morning-email) in **Settings**.
 
 The other files are for the red-flag checks and sector comparisons. You download them all yourself, because NSE's terms ban automated downloads and Screener has no API.
 
@@ -75,7 +76,18 @@ Holdings files from Groww and Zerodha work. With another broker, type the number
 - A new file replaces the last one from the same broker, and what you typed for the stocks in it.
 - Do it again after you buy or sell, and after a bonus or a split, which gives you more shares at a lower price. If a price has fallen by a quarter or more since you entered your shares, it asks for them again, because the loss may not be real.
 - Dividends, charges and taxes aren't counted. Without an Alpha Vantage key, it uses the price in your broker's file.
-- Your holdings stay in the data folder, and they never change a call.
+- Your holdings stay in the data folder, except for what the [morning email](#morning-email) says about them. They never change a call.
+
+## Morning email
+
+After the check at 8:00, this sends you one email with what's new since the last one, and where each of your stocks stands. To turn it on, add the mail account to send it from in **Settings**.
+
+- Gmail needs an [app password](https://myaccount.google.com/apppasswords) instead of your normal one. You can make one after you turn on 2-Step Verification. Google cancels it when you change your password, so then you need a new one.
+- Yahoo and iCloud also need an app password. An Outlook.com or Hotmail address can receive the email but can't send it, because Microsoft doesn't take passwords from other programs.
+- An app password can open your whole mailbox, and it's kept in the data folder without encryption. A separate mail account just for sending these is safer.
+- It says how many shares you own and what they're worth, which your mail provider can see.
+- If it can't be sent, the home page says why, and it tries again every hour for a few hours.
+- If your computer is off at 8:00, the email comes once it's on again.
 
 ## Banks
 
@@ -188,7 +200,6 @@ Reddit's posts aren't shown, because Reddit has to approve each program that rea
 ## Not built yet
 
 - Rules for NBFCs, insurers and other financial companies
-- A morning email
 - A track record that shows how past calls did against the market. Every day's results are already saved, so it can go back to your first check
 
 ## Tests and publishing

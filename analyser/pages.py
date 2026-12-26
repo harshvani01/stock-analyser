@@ -6,7 +6,7 @@ from datetime import date, datetime
 from html import escape
 from urllib.parse import quote, urlencode
 
-from . import companies, forum, holdings
+from . import companies, forum, holdings, mail, report
 from .daily import CHECK_HOUR
 
 EMPTY = {"input", "link", "meta"}  # elements that have no closing tag
@@ -21,6 +21,7 @@ ALL_REPORTS = "https://www.nse.in/all-reports"
 NIFTY_500 = "https://www.nse.in/static/products-services/indices-nifty500-index"
 PLEDGED_DATA = "https://www.nse.in/companies-listing/corporate-filings-pledged-data"
 ANNOUNCEMENTS = "https://www.nse.in/companies-listing/corporate-filings-announcements"
+APP_PASSWORDS = "https://myaccount.google.com/apppasswords"
 
 
 class Html(str):
@@ -213,20 +214,10 @@ def _owned(rows, held, sources):
             class_="muted") for broker, source in sources.items() if broker != holdings.TYPED]]
 
 
-def _is_unrated_bank(result):
-    """Goes by the name, because every bank on NSE has this word in its name and no other company does."""
-    return result.business == "Not rated" and "bank" in result.name.lower().split()
-
-
 def _needed(stock, result):
     """Lines that say why a stock has no rating or no call. What's missing is added on its own page."""
-    if result.business == "Not rated" and not stock.export:
-        missing = "Screener export"
-    elif _is_unrated_bank(result) and result.export:
-        missing = "bank figures"
-    else:
-        return result.notes if result.watch in ("Not rated", "No call") else []
-    return [[tag("a", f"Add its {missing}", href=stock_url(stock.symbol)), " to rate it."]]
+    missing, reasons = report.needed(stock, result)
+    return [[tag("a", f"Add its {missing}", href=stock_url(stock.symbol)), " to rate it."]] if missing else reasons
 
 
 def _status(last, busy):
@@ -239,7 +230,7 @@ def _status(last, busy):
     problems = [*last.get("failed", []), *last.get("warnings", [])]
     return [tag("div", tag("p", text, f"They're checked again every morning at {CHECK_HOUR}:00."),
                 None if busy else _form("/check", button="Check now"), class_="status"),
-            tag("div", _list(problems), tag("p", "Add missing files and your key in ",
+            tag("div", _list(problems), tag("p", "Missing files, your key and the morning email are in ",
                                             tag("a", "Settings", href="/settings"), "."),
                 class_="notice") if problems else None]
 
@@ -301,7 +292,7 @@ def stock(symbol, item, result, found, thread, history, bank, sources, busy, pro
     held = holdings.owned(sources) if editable else {}
     files = editable and _files(symbol, item)
     bank_form = editable and _bank_form(symbol, item, result, bank, typed)
-    bank_first = result and _is_unrated_bank(result)
+    bank_first = result and report.is_unrated_bank(result)
     return _page(
         result.name if result else item.name or symbol,
         _problem(problem),
@@ -416,7 +407,7 @@ def _files(symbol, item):
 
 def _bank_form(symbol, item, result, bank, typed):
     """Only for a bank, or for a company that couldn't be rated with its export, because it may be one."""
-    unrated = result and (_is_unrated_bank(result) or item.export and result.business == "Not rated")
+    unrated = result and (report.is_unrated_bank(result) or item.export and result.business == "Not rated")
     needed = "quarter" in typed or unrated and not bank
     if not needed and not bank:
         return None
@@ -459,8 +450,12 @@ def _shares_form(symbol, holding, sources, typed):
         open="" if "shares" in typed else None)
 
 
-def settings(has_key, index_day, list_day, pledge_day, saved, problem):
-    """The days are those of the saved NSE files, or None if there isn't one."""
+def settings(has_key, index_day, list_day, pledge_day, account, sent, done, problem, typed):
+    """The days are those of the saved NSE files, or None if there isn't one.
+
+    `account` is the mail.Account that sends the morning email, if any, and `sent` is when the last one was sent.
+    `done` is what a form just did, if it did something.
+    """
     files = (
         ("Index figures", "P/E and P/B of each sector", index_day, "Every month", _outside("All Reports", ALL_REPORTS),
          "Daily Snapshot (csv)"),
@@ -472,7 +467,10 @@ def settings(has_key, index_day, list_day, pledge_day, saved, problem):
     return _page(
         "Settings",
         _problem(problem),
-        saved and tag("p", "Saved. Your stocks are being checked with it now.", class_="notice"),
+        done == "saved" and tag("p", "Saved. Your stocks are being checked with it now.", class_="notice"),
+        done == "sent" and account and tag("p", f"Sent to {account.to}. If it isn't there in a few minutes, look in "
+                                                "your spam folder.", class_="notice"),
+        done == "stopped" and tag("p", "You won't get any more emails, and your password is deleted.", class_="notice"),
         tag("section", tag("h2", "Daily prices"),
             tag("p", "Your key is saved. Paste a new one to replace it." if has_key else
                 ["A free ", _outside("Alpha Vantage key", ALPHA_VANTAGE),
@@ -487,4 +485,36 @@ def settings(has_key, index_day, list_day, pledge_day, saved, problem):
                     tag("td", tag("time", f"{day:%d %b %Y}") if day else _badge("Not saved")), tag("td", often),
                     tag("td", link, ": ", tag("b", button)))
                 for name, use, day, often, link, button in files]),
-            _form("/settings/files", _files_field(), button="Upload")))
+            _form("/settings/files", _files_field(), button="Upload")),
+        tag("section", tag("h2", "Morning email"),
+            tag("p", f"Sent to {account.to} every morning, after the check at {CHECK_HOUR}:00."
+                     f"{f' The last one was sent on {sent:%d %b %Y at %H:%M}.' if sent else ''}") if account else
+            tag("p", f"Get an email every morning, after the check at {CHECK_HOUR}:00, with what's new and where each "
+                     "of your stocks stands. It's sent from your own mail account, so only your mail provider sees "
+                     "it."),
+            [_form("/settings/stop", button="Stop these emails"),
+             tag("details", tag("summary", "Change the account or where it goes"), _email_form(account, typed),
+                 open="" if "address" in typed else None)] if account else _email_form(account, typed)))
+
+
+def _email_form(account, typed):
+    """Never shows the saved password, and asks for it again each time, so nobody can send it to another server."""
+    shown = (account._asdict() if account else {"server": mail.SERVER, "port": mail.PORT}) | typed
+    return [
+        tag("p", "Gmail doesn't accept your normal password here. Turn on 2-Step Verification in your Google account, "
+                 "then make an ", _outside("app password", APP_PASSWORDS), " and paste it below."),
+        tag("p", "An app password can open your whole mailbox. It's kept in this program's data folder and only sent "
+                 "to your mail server, but you may prefer to make a separate Gmail account just for sending these."),
+        _form("/settings/email",
+              _field("Your email address", name="address", type="email", required="", value=shown.get("address")),
+              _field("App password", name="password", type="password", required="", autocomplete="off"),
+              _field("Send it to", "Leave this empty to send it to the same address.", name="to", type="email",
+                     value=shown.get("to")),
+              tag("details", tag("summary", "Not using Gmail?"),
+                  tag("p", "Yahoo's server is smtp.mail.yahoo.com, and iCloud's is smtp.mail.me.com with port 587. "
+                           "Both need an app password too. An Outlook.com or Hotmail address can receive this email, "
+                           "but can't send it, because Microsoft doesn't take passwords from other programs."),
+                  _field("Mail server", name="server", value=shown.get("server"), autocomplete="off"),
+                  _field("Port", name="port", type="number", min=1, max=65535, value=shown.get("port")),
+                  open=None if shown.get("server") in ("", mail.SERVER) else ""),
+              button="Send one now and save")]

@@ -232,4 +232,5 @@ def summary(held, results):
             f", which is {compared}")
     missing = len(each) - len(priced)
     return f"{text}. Dividends aren't counted" + (
-        f", and neither {'is' if missing == 1 else 'are'} the {missing} whose value isn't known." if missing else ".")
+        f", and neither {'is 1 stock' if missing == 1 else f'are {missing} stocks'} whose value isn't known."
+        if missing else ".")

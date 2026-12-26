@@ -106,10 +106,13 @@ def saved_days(data, symbol):
 def read_report(data, symbol, day):
     """None if there isn't one. Ignores what an older or newer version of this program saved differently."""
     try:
-        saved = json.loads((data / "results" / symbol / f"{day}.json").read_text(encoding="utf-8"))
-        return Report(**{f.name: saved[f.name] for f in fields(Report) if f.name in saved})
+        return from_saved(json.loads((data / "results" / symbol / f"{day}.json").read_text(encoding="utf-8")))
     except (OSError, TypeError, ValueError):
         return None
+
+
+def from_saved(values):
+    return Report(**{f.name: values[f.name] for f in fields(Report) if f.name in values})
 
 
 def latest(data, symbol):
@@ -132,11 +135,12 @@ def changes(data, since):
                 break
             new, old = read_report(data, stock.symbol, day), read_report(data, stock.symbol, before)
             if new and old:
-                found += [(new, text) for text in _compare(old, new, calls)]
+                found += [(new, text) for text in compare(old, new, calls)]
     return sorted(found, key=lambda change: change[0].day, reverse=True)
 
 
-def _compare(old, new, calls):
+def compare(old, new, calls):
+    """A line for each new call, red flag or dip. `calls` comes from holdings.calls."""
     lines = []
     for label, call in calls:
         before, after = getattr(old, call), getattr(new, call)
@@ -148,6 +152,20 @@ def _compare(old, new, calls):
     if new.message and not old.message:
         lines.append(new.message[0])
     return lines
+
+
+def is_unrated_bank(result):
+    """Goes by the name, because every bank on NSE has this word in its name and no other company does."""
+    return result.business == "Not rated" and "bank" in result.name.lower().split()
+
+
+def needed(stock, result):
+    """(what to add to get it rated, or "", and otherwise why it has no rating or no call, if so)"""
+    if result.business == "Not rated" and not stock.export:
+        return "Screener export", []
+    if is_unrated_bank(result) and result.export:
+        return "bank figures", []
+    return "", result.notes if result.watch in ("Not rated", "No call") else []
 
 
 def _read_nse(folder, today):

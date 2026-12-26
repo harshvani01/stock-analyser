@@ -2,13 +2,15 @@ import contextlib
 import html
 import io
 import json
+import os
+import smtplib
 import unittest
 import zipfile
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
-from analyser import companies, daily, forum, holdings, news, report, web
+from analyser import companies, daily, forum, holdings, mail, news, report, web
 
 from .test_analyser import EXPORT, TODAY, NseFilesTest, make_bank, make_company, write_export, write_workbook
 
@@ -17,6 +19,35 @@ class Clock(date):
     @classmethod
     def today(cls):
         return TODAY
+
+
+class MailServer:
+    """Stands in for smtplib.SMTP and SMTP_SSL, and keeps what's sent."""
+
+    def __init__(self):
+        self.sent, self.encrypted, self.down = [], False, False
+
+    def connect(self, server, port, timeout, context=None):
+        if self.down:
+            raise TimeoutError("timed out")
+        self.encrypted = context is not None
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def starttls(self, context):
+        self.encrypted = True
+
+    def login(self, address, password):
+        if not self.encrypted or password != "abcdefghijklmnop":
+            raise smtplib.SMTPAuthenticationError(535, b"Username and Password not accepted")
+
+    def send_message(self, message):
+        self.sent.append((message["To"], message["Subject"], message.get_content()))
 
 
 def form(fields, files):
@@ -278,6 +309,102 @@ class WebTest(NseFilesTest):
                           "again in case there was a bonus or a split.", self.page(target))
         self.request("POST", "/stock/DEMO/remove")
         self.assertEqual(holdings.owned(holdings.read(self.data)), {})
+
+    def save_result(self, symbol, **values):
+        folder = self.data / "results" / symbol
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{values['day']}.json").write_text(json.dumps(vars(report.Report(symbol, symbol.title(), **values))))
+
+    def set_time(self, text):
+        now = type("Now", (datetime,), {"now": classmethod(lambda cls: datetime.fromisoformat(text))})
+        for module in (web, daily):
+            patcher = patch.object(module, "datetime", now)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def mail_server(self):
+        server = MailServer()
+        patcher = patch.multiple(smtplib, SMTP=server.connect, SMTP_SSL=server.connect)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return server
+
+    def test_an_email_account_is_saved_only_if_it_works(self):
+        server, account = self.mail_server(), {"address": "me@example.com", "password": "my normal password"}
+        for wrong, problem in (({}, "smtp.gmail.com didn't accept this address and password. Gmail only takes an app"),
+                               ({"to": "me@example"}, "\u201cme@example\u201d isn't an email address"),
+                               ({"server": "https://mail.example.com"}, "isn't the name of a mail server"),
+                               ({"port": "99999"}, "\u201c99999\u201d isn't a port")):
+            status, page = self.request("POST", "/settings/email", account | wrong)
+            self.assertEqual(status, 400)
+            self.assertIn(problem, html.unescape(page))
+            self.assertIn('value="me@example.com"', page)
+            self.assertNotIn(account["password"], page)
+        self.assertEqual((list(self.data.iterdir()), server.sent), ([], []))
+
+        for port in ("465", "587"):  # encrypted from the start, and after the greeting
+            account = {"address": "me@example.com", "password": "abcd efgh ijkl mnop", "to": "you@example.com",
+                       "port": port}
+            self.assertEqual(self.request("POST", "/settings/email", account), (303, "/settings?sent"))
+            self.assertEqual(server.sent.pop()[0], "you@example.com")
+        page = self.page("/settings?sent")
+        self.assertIn("Sent to you@example.com.", page)
+        self.assertNotIn("abcd", page)
+        if os.name == "posix":
+            self.assertEqual((self.data / "email.json").stat().st_mode & 0o777, 0o600)
+
+        self.request("POST", "/settings/stop")
+        self.assertEqual(list(self.data.iterdir()), [])
+
+    def test_the_email_goes_out_once_each_morning(self):
+        """If it can't be sent, the next check tries again."""
+        self.set_time("2026-12-22T20:00")
+        server = self.mail_server()
+        self.add("DEMO", "Demo Limited")
+        self.request("POST", "/settings/email", {"address": "me@example.com", "password": "abcdefghijklmnop"})
+        for time, down, sent in (("2026-12-22T21:00", False, 1), ("2026-12-23T07:59", False, 1),
+                                 ("2026-12-23T08:01", True, 1), ("2026-12-23T09:01", False, 2),
+                                 ("2026-12-23T10:00", False, 2), ("2026-12-24T08:01", False, 3)):
+            with self.subTest(time):
+                self.set_time(time)
+                server.down = down
+                self.run_check()
+                self.assertEqual(len(server.sent), sent)
+                problem = "Couldn't send the morning email: smtp.gmail.com can't be reached on port 465 (timed out)."
+                self.assertEqual(problem in self.page("/"), down)
+
+    def test_the_email_says_whats_new_since_the_last_one(self):
+        """Including what a check found later that same day, which replaced the result the last email was based on."""
+        server = self.mail_server()
+        for symbol in ("GOOD", "OTHER"):
+            self.add(symbol, symbol)
+        self.request("POST", "/stock/GOOD/holding", {"shares": "10", "average": "80"})
+        buy = {"business": "Strong", "price": "Fair", "own": "Hold, OK to add", "watch": "Buy", "close": 100,
+               "close_day": "2026-12-21"}
+        self.save_result("GOOD", day="2026-12-22", **buy)
+        self.save_result("OTHER", day="2026-12-22", business="Not rated", own="Not rated", watch="Not rated")
+        self.add("LOW", "Low")
+        self.save_result("LOW", day="2026-12-22", business="Strong", price="Fair", own="Hold, don't add",
+                         watch="Wait", held_back="Lowered", unchecked=["Filings"])
+        self.set_time("2026-12-22T08:01")
+        self.request("POST", "/settings/email", {"address": "me@example.com", "password": "abcdefghijklmnop"})
+
+        for day in ("2026-12-22", "2026-12-23"):
+            self.save_result("GOOD", day=day, **buy | {"own": "Hold, don't add"}, flags=[["Fraud", ""]])
+        mail.send_update(self.data, datetime(2026, 12, 23, 8, 1), datetime(2026, 12, 23, 8), ["RBI is down."])
+        mail.send_update(self.data, datetime(2026, 12, 24, 8, 1), datetime(2026, 12, 24, 8), [])
+        first, second, third = server.sent
+        self.assertEqual([subject for _, subject, _ in server.sent], [
+            "Your stocks on 22 Dec", "Your stocks on 23 Dec: 2 changes", "Your stocks on 24 Dec: nothing new"])
+        for text in ("Good: Hold, OK to add\n", "worth \u20b91,000, which is \u20b9200 (25%) more than you paid",
+                     "STOCKS YOU'RE WATCHING\n\nLow: Wait\nBusiness: Strong. Price: Fair. Red flags: none so far.",
+                     "Other: Not rated\nAdd its Screener export to rate it.\nRed flags: none.\n",
+                     "some checks aren't complete. Until they are, \u201cBuy\u201d becomes \u201cWait\u201d"):
+            self.assertIn(text, first[2])
+        self.assertIn("WHAT'S NEW\n- Good: \u201cHold, OK to add\u201d is now \u201cHold, don't add\u201d\n"
+                      "- Good: new red flag, Fraud\n\nSTOCKS YOU OWN\n", second[2])
+        self.assertIn("COULDN'T BE CHECKED\n- RBI is down.\n", second[2])
+        self.assertNotIn("WHAT'S NEW", third[2])
 
     def test_nothing_is_saved_if_one_file_is_wrong(self):
         good = {"ind_nifty500list (1).csv": b"Company Name,Industry,Symbol\nDemo & Co Ltd.,Power,DEMO\n"}

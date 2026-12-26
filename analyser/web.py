@@ -9,7 +9,7 @@ import signal
 import sys
 import threading
 import traceback
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from email.parser import BytesParser
 from email.policy import HTTP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,7 +17,7 @@ from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
-from . import banks, companies, forum, holdings, market, news, pages, redflags, report, uploads
+from . import banks, companies, forum, holdings, mail, market, news, pages, redflags, report, uploads
 from .__main__ import DEFAULT_DATA
 from .daily import DailyCheck
 from .files import save
@@ -159,6 +159,15 @@ class Site:
             case ["settings", "files"]:
                 uploads.save_all(self.data, files)
                 place = "/settings?saved"
+            case ["settings", "email"]:
+                try:
+                    mail.set_up(self.data, typed, datetime.now())
+                except ValueError as error:
+                    raise Mistake(f"No email was sent, so your account wasn't saved: {error}.") from None
+                place = "/settings?sent"
+            case ["settings", "stop"]:
+                mail.stop(self.data)
+                place = "/settings?stopped"
             case _:
                 raise NotFound
         self.check.ask()
@@ -175,8 +184,8 @@ class Site:
                 return self._home(problem, typed)
             case ["stock", symbol] | ["stock", symbol, "files" | "bank" | "thread" | "holding" | "remove"]:
                 return self._stock(symbol.upper(), query.get("day", [None])[0], problem, typed)
-            case ["settings"] | ["settings", "key" | "files"]:
-                return self._settings("saved" in query, problem)
+            case ["settings"] | ["settings", "key" | "files" | "email" | "stop"]:
+                return self._settings(next(iter(query), None), problem, typed)
         raise NotFound
 
     def _home(self, problem, typed):
@@ -208,7 +217,7 @@ class Site:
         return pages.stock(symbol, stock, shown, found, thread, history, bank, holdings.read(self.data),
                            self.check.busy, problem, typed)
 
-    def _settings(self, saved, problem):
+    def _settings(self, done, problem, typed):
         folder = self.data / "nse"
         try:
             index_day = market.index_ratios(folder)[0]
@@ -218,7 +227,8 @@ class Site:
         return pages.settings(
             (self.data / "alphavantage_key.txt").exists(), index_day,
             date.fromtimestamp(listed.stat().st_mtime) if listed.exists() else None,
-            max((day for day, _ in pledges.values()), default=None), saved, problem)
+            max((day for day, _ in pledges.values()), default=None), mail.read(self.data), mail.last_sent(self.data),
+            done, problem, typed)
 
     def _tracked(self, symbol):
         for stock in report.read_stocks(self.data):

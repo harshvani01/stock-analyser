@@ -1,10 +1,13 @@
-"""Checks your stocks in the background: every morning, and whenever the web page asks for it."""
+"""Checks your stocks in the background: every morning, and whenever the web page asks for it.
+
+The first check of the morning also sends the email, if you've set that up.
+"""
 import json
 import threading
 import traceback
 from datetime import date, datetime, timedelta
 
-from . import report
+from . import mail, report
 from .files import save
 
 CHECK_HOUR = 8  # when the previous trading day's stock and fund prices are both out
@@ -16,13 +19,18 @@ def is_due(last, now):
     if not last:
         return True
     finished = datetime.fromisoformat(last["finished"])
-    if finished < now.replace(hour=CHECK_HOUR, minute=0, second=0, microsecond=0) <= now:
+    if finished < _morning(now) <= now:
         return True
     return bool(last["failed"]) and last["tries"] < MAX_TRIES and now - finished >= RETRY
 
 
+def _morning(now):
+    """When that day's check is due."""
+    return now.replace(hour=CHECK_HOUR, minute=0, second=0, microsecond=0)
+
+
 class DailyCheck:
-    """`last` says when the last check finished, its warnings and failed downloads, and how many tries that day had."""
+    """`last` says when the last check finished, its warnings, what failed, and how many tries that day had."""
 
     def __init__(self, data):
         self.data = data
@@ -65,6 +73,21 @@ class DailyCheck:
         except Exception as error:
             traceback.print_exc()
             warnings, failed = [], [f"The check stopped halfway ({type(error).__name__}: {error})."]
+        failed = [*failed, *self._send_email(failed)]
         self.last = {"finished": datetime.now().isoformat(timespec="seconds"), "warnings": warnings, "failed": failed,
                      "tries": tries + 1}
         save(self.data / "last_check.json", json.dumps(self.last, ensure_ascii=False, indent=1))
+
+    def _send_email(self, failed):
+        """Sends the morning email if it's still due. Returns a line that says why if it failed, to try again later."""
+        now = datetime.now()
+        if now < _morning(now):
+            return []
+        try:
+            mail.send_update(self.data, now, _morning(now), failed)
+        except ValueError as error:
+            return [f"Couldn't send the morning email: {error}."]
+        except Exception as error:
+            traceback.print_exc()
+            return [f"Couldn't send the morning email ({type(error).__name__}: {error})."]
+        return []
