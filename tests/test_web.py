@@ -200,6 +200,28 @@ class WebTest(NseFilesTest):
         self.run_check()
         self.assertIn("<h1>HDFC Bank Limited</h1>", self.page("/stock/HDFCBANK"))
 
+    def test_several_exports_find_their_own_stocks(self):
+        """New ones are added. One you added by hand isn't in the list of companies, but still gets its figures."""
+        def export(name):
+            workbook = io.BytesIO()
+            write_export(workbook, EXPORT | {1: ["COMPANY NAME", name]})
+            return workbook.getvalue()
+
+        self.add("NEWCO", "New & Co Limited")
+        good = {"1.xlsx": export("HDFC BANK LTD"), "2.xlsx": export("NEW & CO LTD")}
+        for name, expected in (
+                ("ISF LTD", "It isn't clear which NSE stock 3.xlsx is for. The company in it is ISF LTD."),
+                ("Hdfc Bank Ltd.", "1.xlsx and 3.xlsx are both for Hdfc Bank Ltd.")):
+            with self.subTest(name):
+                status, page = self.request("POST", "/upload", files=good | {"3.xlsx": export(name)})
+                self.assertEqual(status, 400)
+                self.assertIn(expected, html.unescape(page))
+                self.assertFalse((self.data / "screener").exists())
+        self.assertEqual(self.request("POST", "/upload", files=good), (303, "/?checking"))
+        saved = [(stock.symbol, stock.name, stock.export.read_bytes()) for stock in report.read_stocks(self.data)]
+        self.assertEqual(saved, [("HDFCBANK", "HDFC Bank Limited", good["1.xlsx"]),
+                                 ("NEWCO", "New & Co Limited", good["2.xlsx"])])
+
     def test_nothing_is_saved_if_one_file_is_wrong(self):
         good = {"ind_nifty500list (1).csv": b"Company Name,Industry,Symbol\nDemo & Co Ltd.,Power,DEMO\n"}
         wrong = "\u0915\u0902\u092a\u0928\u0940.csv"  # a Hindi name

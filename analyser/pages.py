@@ -16,6 +16,7 @@ MAX_CHOICES = 10  # companies to list when what you typed fits more than one
 BUSY = "Checking your stocks now. Reload this page in a moment to see the new results. "
 
 ALPHA_VANTAGE = "https://www.alphavantage.co/support/#api-key"
+SCREENER = "https://www.screener.in"
 ALL_REPORTS = "https://www.nse.in/all-reports"
 NIFTY_500 = "https://www.nse.in/static/products-services/indices-nifty500-index"
 PLEDGED_DATA = "https://www.nse.in/companies-listing/corporate-filings-pledged-data"
@@ -151,6 +152,11 @@ def home(rows, changes, stopped, listed, last, busy, problem, typed):
         _results("Stock", stocks) if rows else tag("p", "You aren't tracking any stocks yet. Add the first one below."),
         rows and [tag("h2", "Changes in the last 7 days"), _changes(changes)],
         _add_form("Add a stock", listed, typed.get("company")),
+        tag("section", tag("h2", "Add or update several at once"),
+            tag("p", "Open each company on ", _outside("Screener", SCREENER), ", sign in (a free account is enough) "
+                     "and click ", tag("b", "Export to Excel"), ". Then upload all the files here. New companies are "
+                     "added, and the ones you already have get their latest figures."),
+            _form("/upload", _files_field(), button="Upload")),
         stopped and tag("p", "No longer tracked: ",
                         [[", " if i else None, tag("a", symbol, href=stock_url(symbol))]
                          for i, symbol in enumerate(stopped)]))
@@ -344,7 +350,7 @@ def _files(symbol, item):
         tag("p", "Banks can be rated, but NBFCs, insurers and other financial companies can't yet."),
         _list([
             ["Screener export, for its fundamentals: open ",
-             _outside(f"{symbol} on Screener", f"https://www.screener.in/company/{quote(symbol, safe='')}/"),
+             _outside(f"{symbol} on Screener", f"{SCREENER}/company/{quote(symbol, safe='')}/"),
              ", sign in (a free account is enough) and click ", tag("b", "Export to Excel"),
              ". Get a new one after each quarter's results."],
             ["NSE filings, for the red-flag checks: on ", _outside("NSE's Announcements page", ANNOUNCEMENTS),

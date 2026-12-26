@@ -749,6 +749,20 @@ class CompanyTest(FolderTest):
                 self.assertEqual(best and best.symbol, chosen)
                 self.assertEqual([company.symbol for _, company in companies.search(typed, listed)], found)
 
+    def test_a_name_in_a_file_has_to_be_exact(self):
+        """Nobody checks that choice, so a similar company isn't good enough."""
+        listed = [companies.Company(*row) for row in (
+            ("ITC", "ITC Limited"), ("ITCHOTELS", "ITC Hotels Limited"), ("ISFT", "IntraSoft Technologies Limited"),
+            ("ONGC", "Oil and Natural Gas Corporation Limited"), ("ETERNAL", "Eternal Limited", ("Zomato Limited",)),
+            ("TMPV", "Tata Motors Passenger Vehicles Limited", ("Tata Motors Limited",)),
+            ("TMCV", "Tata Motors Limited"),
+            ("CHEMBOND", "Chembond Chemicals Limited"), ("CHEMBONDCH", "Chembond Chemicals Limited"))]
+        for name, symbol in (("ITC LTD", "ITC"), ("Oil & Natural Gas Corpn Ltd", "ONGC"), ("Zomato Ltd", "ETERNAL"),
+                             ("Tata Motors Ltd", "TMCV"), ("ISF Ltd", None), ("Chembond Chemicals Ltd", None)):
+            with self.subTest(name):
+                found = companies.named(name, listed)
+                self.assertEqual(found and found.symbol, symbol)
+
     def test_list_has_ordinary_shares_with_their_old_names(self):
         text = io.StringIO()
         csv.writer(text).writerows([

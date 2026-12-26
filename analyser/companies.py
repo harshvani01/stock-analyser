@@ -39,6 +39,7 @@ RENAMED = {
 }
 
 IGNORED = {"and", "limited", "ltd", "of", "the"}
+SHORT = {"co": "company", "corp": "corporation", "corpn": "corporation", "inds": "industries"}
 # How well a company fits what was typed: it's the whole name, the start of it, or the same letters without the spaces.
 # From 1 down, it has all or most of the words, or similar ones. LEAST has the first word right, but not the rest.
 WHOLE, START, LETTERS, LEAST = 3, 2, 1.5, 0.6
@@ -137,6 +138,25 @@ def _words(text):
 def label(company):
     """How the page's suggestions name it. `choose` recognises that."""
     return f"{company.name} ({company.symbol})"
+
+
+def named(name, listed):
+    """The Company with exactly this name, now or in the past. None if there isn't one, or more than one.
+
+    It's for names in files, where nobody checks the choice, so being like it isn't enough: ISF isn't IntraSoft (ISFT).
+    """
+    wanted = _spelled(name)
+    for names in (lambda company: [company.name], lambda company: [company.symbol, *ALIASES.get(company.symbol, ())],
+                  lambda company: company.former):
+        found = [company for company in listed if wanted in map(_spelled, names(company))]
+        if found:
+            return found[0] if len(found) == 1 else None
+    return None
+
+
+def _spelled(name):
+    """The same for "Oil & Natural Gas Corpn Ltd" and "Oil and Natural Gas Corporation Limited"."""
+    return "".join(SHORT.get(word, word) for word in _words(name))
 
 
 def choose(text, listed):

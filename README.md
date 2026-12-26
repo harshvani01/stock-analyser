@@ -37,13 +37,15 @@ It then keeps everything in `data\`, which git ignores, so your key and Screener
 ## Use
 
 1. Type a company's name or NSE symbol, then pick a suggestion or press **Add**. If several fit, it asks [which one you mean](#finding-a-company). [News](#news) from RBI, SEBI and BusinessLine and [what investors say](#what-investors-say) work straight away.
-2. Upload its Screener export, the first file below. Until you do, the stock shows "Not rated". The other files are for the red-flag checks and sector comparisons. You download them all yourself, because NSE's terms ban automated downloads and Screener has no API.
+2. Upload its Screener export, the first file below. Until you do, the stock shows "Not rated". To add many stocks at once, skip step 1 and upload all their exports on the home page, because each file says which company it's for.
 3. For a bank, also type in its [latest ratios](#banks).
 4. For daily prices and the [dip check](#dips), get a free [Alpha Vantage key](https://www.alphavantage.co/support/#api-key) and save it in **Settings**.
 
+The other files are for the red-flag checks and sector comparisons. You download them all yourself, because NSE's terms ban automated downloads and Screener has no API.
+
 | File | What it's for | Where to get it | Where to upload it | Get a new one |
 |---|---|---|---|---|
-| Screener export | Fundamentals and price | [screener.in](https://www.screener.in) (free account): open the company, then **Export to Excel** | The stock's page | After each quarter's results |
+| Screener export | Fundamentals and price | [screener.in](https://www.screener.in) (free account): open the company, then **Export to Excel** | The home page or the stock's page | After each quarter's results |
 | NSE filings | [Red flags](#red-flags) | [Announcements](https://www.nse.in/companies-listing/corporate-filings-announcements): pick **Equity**, type the company, choose **1Y**, then **Download (.csv)** | The stock's page | Every month |
 | Pledged shares | [Red flags](#red-flags) | [Pledged Data](https://www.nse.in/companies-listing/corporate-filings-pledged-data): **Download (.csv)** | Settings | Every 3 months |
 | Index figures | P/E and P/B of each sector | [All Reports](https://www.nse.in/all-reports): **Daily Snapshot (csv)** | Settings | Every month |

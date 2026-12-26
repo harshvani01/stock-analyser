@@ -116,6 +116,9 @@ class Site:
                     return f"/add?{urlencode({'company': typed['company']})}"
                 report.add_stock(self.data, company.symbol, company.name)
                 place = f"{pages.stock_url(company.symbol)}?checking"
+            case ["upload"]:
+                uploads.save_all(self.data, files)
+                place = "/?checking"
             case ["stock", symbol, "files"]:
                 stock = self._tracked(symbol)
                 uploads.save_all(self.data, files, stock)
@@ -159,7 +162,7 @@ class Site:
                 text, listed = query["company"][0], companies.read(self.data)
                 found = [company for _, company in companies.search(text, listed)]
                 return pages.choices(text, found, listed, problem, typed)
-            case ["" | "add" | "check"]:
+            case ["" | "add" | "upload" | "check"]:
                 return self._home(problem, typed)
             case ["stock", symbol] | ["stock", symbol, "files" | "bank" | "thread" | "remove"]:
                 return self._stock(symbol.upper(), query.get("day", [None])[0], problem, typed)
