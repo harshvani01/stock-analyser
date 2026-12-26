@@ -125,6 +125,8 @@ The price is P/E, or price-to-book for a bank, against the stock's own 5-year me
 | Weak | Any | Consider selling | Avoid |
 | Missing or outdated data | Any | No call | No call |
 
+Companies that report only every six months, like most on NSE's SME platform, also get "No call", because these rules need the last four quarters.
+
 Three things lower "Buy" to "Wait" and "Hold, OK to add" to "Hold, don't add". None of them triggers a sell:
 
 - a red flag

@@ -88,6 +88,12 @@ class ScorecardTest(unittest.TestCase):
         # March-quarter results get 60 days, so they aren't due in mid-May.
         self.assertEqual(latest_due_quarter(date(2027, 5, 15)), date(2026, 12, 31))
 
+    def test_half_yearly_results_give_no_call(self):
+        half_years = [date(2025, 3, 31), date(2025, 9, 30), date(2026, 3, 31), date(2026, 9, 30)]
+        result = rate(make_company(quarters=half_years), TODAY)  # two years of profit, so its P/E would look low
+        self.assertEqual((result.price, result.own, result.watch), (None, "No call", "No call"))
+        self.assertIn("every six months", result.notes[0])
+
     def test_too_many_unknown_areas_give_no_call_and_say_so(self):
         result = rate(make_company(annual={"Reserves": [None] * 6}), TODAY)  # returns and debt need them
         self.assertEqual((result.watch, result.notes),

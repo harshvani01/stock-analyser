@@ -1,6 +1,7 @@
 """Fundamentals scorecard and base call. Tune the cut-offs below."""
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
+from itertools import pairwise
 from operator import sub
 from statistics import mean, median
 
@@ -212,17 +213,28 @@ def _compare(name, ratio, digits, history, sector):
     return "Fair", detail
 
 
+def reports_quarterly(company):
+    """False for most companies on NSE's SME platform. Four of their half-years would make two years look like one."""
+    return all(b - a < timedelta(days=100) for a, b in pairwise(company.quarters[-4:]))
+
+
+def last_four_quarters(company, name):
+    """The total of that row, or None if a quarter is missing."""
+    amounts = company.quarterly.get(name, [])[-4:]
+    return sum(amounts) if len(amounts) == 4 and None not in amounts else None
+
+
 def _pe(company):
     """(P/E on the last four quarters' profit or None, the P/E at the end of each of the last 5 years)"""
-    last_four = company.quarterly["Net profit"][-4:]
-    if len(last_four) < 4 or None in last_four or sum(last_four) <= 0:
+    last_four = last_four_quarters(company, "Net profit")
+    if last_four is None or last_four <= 0:
         return None, []
     history = [
         price / (profit / shares)
         for price, shares, profit in zip(company.prices[-5:], company.shares[-5:], company.annual["Net profit"][-5:])
         if price and shares and profit and profit > 0
     ]
-    return company.market_cap / sum(last_four), history
+    return company.market_cap / last_four, history
 
 
 def valuation(company, sector=None):
@@ -370,6 +382,9 @@ def rate(company, today, industry=None, sector=None, bank=None, close=None):
     years = min(5, len(company.years) - 1)
     if years < 3:
         return Result("No call", notes=["Fewer than 4 years of results."])
+    if not reports_quarterly(company):
+        return Result("No call", notes=["Its last four results aren't for four quarters in a row, so there's no call. "
+                                        "Companies on NSE's SME platform only have to report every six months."])
 
     change = close / company.price if close and company.price else 1
     company = replace(company, market_cap=company.market_cap * change)
