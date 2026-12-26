@@ -125,6 +125,8 @@ The price is P/E, or price-to-book for a bank, against the stock's own 5-year me
 | Weak | Any | Consider selling | Avoid |
 | Missing or outdated data | Any | No call | No call |
 
+For a Strong but Expensive stock, its page also says at about what share price it would be Fair on today's figures. That price rises as the business grows.
+
 Companies that report only every six months, like most on NSE's SME platform, also get "No call", because these rules need the last four quarters.
 
 Three things lower "Buy" to "Wait" and "Hold, OK to add" to "Hold, don't add". None of them triggers a sell:

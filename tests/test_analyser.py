@@ -75,6 +75,16 @@ class ScorecardTest(unittest.TestCase):
         self.assertEqual(rate(company, TODAY, "Healthcare", ("Sector", 50)).price, "Fair")
         self.assertEqual(rate(company, TODAY, "Healthcare", ("Sector", 20)).price, "Expensive")
 
+    def test_an_expensive_stock_has_a_price_at_which_it_would_be_fair(self):
+        company = make_company(market_cap=600, price=1000)  # P/E 30, usually 20
+        for sector, fair_at in ((None, 867), (("Sector", 22), 953), (("Sector", 10), 867)):
+            with self.subTest(sector):
+                self.assertEqual(round(rate(company, TODAY, sector=sector).fair_at), fair_at)
+                above, below = (rate(company, TODAY, sector=sector, close=fair_at + change) for change in (2, -2))
+                self.assertEqual((above.price, round(above.fair_at)), ("Expensive", fair_at))
+                self.assertEqual((below.price, below.fair_at), ("Fair", None))
+        self.assertIsNone(rate(make_company(market_cap=600), TODAY, close=1000).fair_at)  # no price in the export
+
     def test_two_weak_areas_make_a_weak_business(self):
         company = make_company(annual={"Borrowings": [200] * 6, "Cash from Operating Activity": [1] * 6})
         result = rate(company, TODAY)
@@ -514,7 +524,9 @@ class DipTest(unittest.TestCase):
             ("Strong", "Fair", "own with a weaker quarter", clean, "Its latest quarter was weaker"),
             ("Strong", "Fair", "own", clean, "look into this before you buy more"),
             ("Strong", "Fair", "unclear", clean, "can't tell whether it's just a dip"),
-            ("Strong", "Expensive", "", clean, "Good company, pricey stock."),
+            ("Strong", "Expensive", "", clean, "Don't chase it. On today's figures, it would be fairly priced at about "
+                                               "₹1,235 or less."),
+            ("Strong", "Expensive", "own", clean, "wait before you buy more. On today's figures, it would be"),
             ("Average", "Cheap", "market", clean, "don't count on this being just a dip"),
             ("Weak", "Cheap", "market", clean, "Avoid it, or consider selling."),
             ("Weak", "Cheap", "", clean, "the business doesn't back this rally"),
@@ -524,6 +536,7 @@ class DipTest(unittest.TestCase):
             with self.subTest(business=business, price=price, cause=cause, check=check):
                 cause, _, extra = cause.partition(" with ")
                 result = Result(business, price, watch="No call" if business == "No call" else "",
+                                fair_at=1234.6 if price == "Expensive" else None,
                                 weaker_quarter=extra == "a weaker quarter")
                 dip = dips.Dip("", cause, rally=0 if cause else 12)
                 text = " ".join(dips.message(make_company(), result, check, dip, extra == "serious news"))

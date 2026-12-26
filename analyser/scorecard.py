@@ -41,6 +41,7 @@ class Result:
     business: str
     price: str | None = None
     price_detail: str = ""
+    fair_at: float | None = None  # if it's Expensive, the highest share price at which it would be Fair
     own: str = "No call"
     watch: str = "No call"
     held_back: str = ""
@@ -195,7 +196,10 @@ def overall(areas):
 
 
 def _compare(name, ratio, digits, history, sector):
-    """(Cheap/Fair/Expensive/None, explanation). `sector` is (index name, the same ratio)."""
+    """(Cheap/Fair/Expensive/None, explanation, the part of its price at which an Expensive one would be Fair).
+
+    `sector` is (index name, the same ratio).
+    """
     references = []
     detail = f"{name} {ratio:.{digits}f}"
     if len(history) >= 3:
@@ -205,12 +209,12 @@ def _compare(name, ratio, digits, history, sector):
         references.append(sector[1])
         detail += f" vs {sector[0]} {sector[1]:.{digits}f}"
     if not references:
-        return None, detail + ", nothing to compare with"
+        return None, detail + ", nothing to compare with", None
     if all(ratio > EXPENSIVE * ref for ref in references):
-        return "Expensive", detail
+        return "Expensive", detail, EXPENSIVE * max(references) / ratio
     if all(ratio < CHEAP * ref for ref in references):
-        return "Cheap", detail
-    return "Fair", detail
+        return "Cheap", detail, None
+    return "Fair", detail, None
 
 
 def reports_quarterly(company):
@@ -240,7 +244,7 @@ def _pe(company):
 def valuation(company, sector=None):
     pe, history = _pe(company)
     if pe is None:
-        return None, "no profit over the last four quarters"
+        return None, "no profit over the last four quarters", None
     return _compare("P/E", pe, 1, history, sector)
 
 
@@ -248,7 +252,7 @@ def bank_valuation(company, sector=None):
     """Price-to-book on the latest annual balance sheet; bad-loan provisions swing a bank's P/E too much."""
     net_worth = book_value(company, -1)
     if net_worth is None or net_worth <= 0:
-        return None, "no net worth to compare the price with"
+        return None, "no net worth to compare the price with", None
     history = []
     for i in range(-min(5, len(company.years)), 0):
         price, shares, worth = company.prices[i], company.shares[i], book_value(company, i)
@@ -390,16 +394,17 @@ def rate(company, today, industry=None, sector=None, bank=None, close=None):
     company = replace(company, market_cap=company.market_cap * change)
     if bank:
         areas = [bank_growth(company, years), bank_returns(company, years), bad_loans(bank), bank_capital(bank)]
-        price, price_detail = bank_valuation(company, sector)
+        price, price_detail, fair_part = bank_valuation(company, sector)
     else:
         areas = [growth(company, years), returns(company, years), debt(company), cash_quality(company, years)]
-        price, price_detail = valuation(company, sector)
+        price, price_detail, fair_part = valuation(company, sector)
     needed = growth_needed(company, years)
     if not MIN_CHANGE < change < MAX_CHANGE:
         price, price_detail = None, (f"it was ₹{company.price:,.0f} in the export and is ₹{close:,.0f} now, so export "
                                      "the file again in case there was a bonus or split")
-        needed = None
-    result = Result(overall(areas), price, price_detail, areas=areas)
+        needed = fair_part = None
+    result = Result(overall(areas), price, price_detail, areas=areas,
+                    fair_at=company.price * change * fair_part if company.price and fair_part else None)
     result.own, result.watch = base_call(result.business, result.price)
     if result.business == "No call":
         result.notes.append("At least two of its four areas can't be rated, so there's no call.")

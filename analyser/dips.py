@@ -138,9 +138,11 @@ def message(company, result, check, dip, serious_news=False):
     if result.watch in ("No call", "Not rated"):
         return [dip.why] if dip and dip.why else []
     strong, expensive = result.business == "Strong", result.price == "Expensive"
+    fair = (f" On today's figures, it would be fairly priced at about ₹{result.fair_at:,.0f} or less." if result.fair_at
+            else "")
     if not dip or not dip.cause:
         if strong and expensive and not check.flags:
-            return ["Good company, pricey stock. Don't chase it."]
+            return ["Good company, pricey stock. Don't chase it." + fair]
         if result.business == "Weak" and dip and dip.rally:
             return [f"Up {dip.rally}% in 3 months, but the business doesn't back this rally."]
         return []
@@ -175,7 +177,7 @@ def message(company, result, check, dip, serious_news=False):
     if strong and result.weaker_quarter:
         lines.append("Its latest quarter was weaker than the same one a year earlier (see below).")
     if strong and expensive:
-        lines.append("It's still expensive, so wait before you buy more.")
+        lines.append("It's still expensive, so wait before you buy more." + fair)
     if strong and down and not check.flags:
         end = next_quarter(company.quarters[-1])
         lines.append(f"Rethink if the {end:%B}-quarter results (due by {results_due(end):%d %b %Y}) "
