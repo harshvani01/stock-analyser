@@ -17,7 +17,7 @@ from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
-from . import banks, companies, forum, holdings, mail, market, news, pages, redflags, report, uploads
+from . import banks, companies, forum, holdings, mail, market, news, pages, record, redflags, report, uploads
 from .__main__ import DEFAULT_DATA
 from .daily import DailyCheck
 from .files import save
@@ -193,6 +193,8 @@ class Site:
             case ["find"]:
                 tracked = {stock.symbol for stock in report.read_stocks(self.data)}
                 return pages.find(companies.read(self.data), tracked, problem)
+            case ["record"]:
+                return pages.record(*record.read(self.data))
             case ["stock", symbol] | ["stock", symbol, "files" | "bank" | "thread" | "holding" | "remove"]:
                 return self._stock(symbol.upper(), query.get("day", [None])[0], problem, typed)
             case ["settings"] | ["settings", "key" | "files" | "email" | "stop"]:

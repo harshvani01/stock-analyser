@@ -7,6 +7,7 @@ import io
 import json
 import re
 import time
+from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from http.client import HTTPException
@@ -62,15 +63,25 @@ def _read(path, parse):
         return []
 
 
-def read_stock(folder, symbol, today):
-    """Saved prices from parse_stock, or [] if there are none from the last MAX_AGE."""
+def read_stock(folder, symbol, today=None):
+    """Saved prices from parse_stock, or [] if there are none, or with `today` none from the last MAX_AGE."""
     weeks = _read(folder / f"{symbol}.csv", parse_stock)
-    return weeks if weeks and today - weeks[-1].day <= MAX_AGE else []
+    return weeks if weeks and (today is None or today - weeks[-1].day <= MAX_AGE) else []
 
 
 def read_fund(folder, code):
     """Saved prices from parse_fund, or [] if there aren't any."""
     return _read(folder / f"{code}.json", parse_fund)
+
+
+def fund_growth(fund, start, end):
+    """Its level on `end` divided by the one on `start`, or None if it has no prices for them (yet)."""
+    def level(day):
+        i = bisect_right(fund, day, key=lambda price: price[0])
+        return fund[i - 1][1] if i and day - fund[i - 1][0] <= MAX_AGE else None
+
+    before, after = level(start), level(end)
+    return None if None in (before, after) or fund[-1][0] < end else after / before
 
 
 def _fetch(url):
@@ -99,10 +110,10 @@ def _update_stocks(folder, symbols, key, problems):
             return
 
 
-def _update_funds(folder, codes, today, problems):
+def _update_funds(folder, codes, start, problems):
     for number, code in enumerate(codes):
         time.sleep(0.6 if number else 0)
-        text = _fetch(f"https://api.mfapi.in/mf/{code}?startDate={today - FUND_HISTORY}")
+        text = _fetch(f"https://api.mfapi.in/mf/{code}?startDate={start}")
         try:
             parse_fund(text)
         except UNREADABLE:
@@ -111,9 +122,13 @@ def _update_funds(folder, codes, today, problems):
         save(folder / f"{code}.json", text)
 
 
-def update(folder, symbols, funds, key, today):
-    """Download whatever wasn't already saved today. Returns a line for each problem; older files stay in use."""
+def update(folder, symbols, funds, key, today, first_result):
+    """Download whatever wasn't already saved today. Returns a line for each problem; older files stay in use.
+
+    `first_result` is the day of your oldest result, which the funds' prices have to go back to for the track record.
+    """
     folder.mkdir(exist_ok=True)
+    fund_start = min(today - FUND_HISTORY, first_result - MAX_AGE)
 
     def saved(name):
         path = folder / name
@@ -126,7 +141,7 @@ def update(folder, symbols, funds, key, today):
         print(f"Getting prices for {', '.join(stocks)}...", flush=True)
     problems = []
     for site, download in (("Alpha Vantage", lambda: _update_stocks(folder, stocks, key, problems)),
-                           ("mfapi.in", lambda: _update_funds(folder, codes, today, problems))):
+                           ("mfapi.in", lambda: _update_funds(folder, codes, fund_start, problems))):
         try:
             download()
         except (OSError, HTTPException, UnicodeDecodeError) as error:

@@ -14,7 +14,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from analyser import __main__ as command
-from analyser import charts, companies, dips, forum, holdings, names, news, prices, redflags, report
+from analyser import charts, companies, dips, forum, holdings, names, news, prices, record, redflags, report
 from analyser.banks import BankFigures, read_banks
 from analyser.market import index_ratios, sector_ratio
 from analyser.scorecard import Result, hold_back, latest_due_quarter, rate
@@ -432,7 +432,7 @@ class PriceTest(FolderTest):
 
         with (patch.object(prices, "_fetch", fetch), patch.object(prices.time, "sleep"),
               contextlib.redirect_stdout(io.StringIO())):
-            return asked, prices.update(self.folder, symbols, funds, "MYKEY", TODAY)
+            return asked, prices.update(self.folder, symbols, funds, "MYKEY", TODAY, first_result=TODAY)
 
     def test_oldest_prices_are_updated_first_until_the_daily_limit(self):
         for symbol, days_ago in (("FRESH", 0), ("OLD", 1), ("OLDER", 3), ("OLDEST", 5)):
@@ -530,6 +530,39 @@ class DipTest(unittest.TestCase):
                 self.assertIn(expected, text)
                 self.assertEqual(bool(text), bool(expected))
                 self.assertEqual("don't worry" in text, expected == "Strong company, just a dip.")
+
+
+class RecordTest(FolderTest):
+    def read(self, stock, fund, calls):
+        """Its result for replies with weekly prices up to 22 December, a Tuesday, and {day: call}."""
+        for folder in ("prices", "results/DEMO"):
+            (self.folder / folder).mkdir(parents=True)
+        (self.folder / "prices" / "DEMO.csv").write_text(stock)
+        (self.folder / "prices" / "147625.json").write_text(fund)
+        for day, call in calls.items():
+            result = report.Report("DEMO", "Demo & Co", f"2026-{day}", watch=call)
+            (self.folder / "results" / "DEMO" / f"2026-{day}.json").write_text(json.dumps(vars(result)))
+        found, odd = record.read(self.folder)
+        return {call: (f"{line.start:%m-%d}", line.weeks, round(line.stock, 3), round(line.fund, 3))
+                for call, lines in found.items() for line in lines}, odd
+
+    def test_counts_only_the_weeks_a_call_stood(self):
+        found, _ = self.read(
+            stock_reply(100, 110, 99, 110, 120, 130, 143), fund_reply(100, 102, 102, 102, 90, 100, 110), {
+                "11-10": "Buy",
+                "11-12": "Avoid", "11-16": "Buy",  # changed back before the week ended on the 17th
+                "11-23": "Avoid",  # nothing was checked for 8 days before the week that starts on 1 December
+                "12-07": "No call",
+                "12-15": "Buy"})
+        self.assertEqual(found, {"Buy": ("11-10", 3, 1.089, 1.122), "Avoid": ("11-24", 1, 1.111, 1)})
+
+    def test_leaves_out_weeks_that_cannot_be_compared(self):
+        fund = json.loads(fund_reply())
+        del fund["data"][0]  # its price for 22 December isn't out yet
+        found, odd = self.read(stock_reply(100, 50, 55, 66), json.dumps(fund), {
+            "12-01": "Wait", "12-08": "Wait", "12-15": "Wait"})
+        self.assertEqual(found, {"Wait": ("12-08", 1, 1.1, 1)})
+        self.assertEqual(odd, [("Demo & Co", date(2026, 12, 8), -50)])
 
 
 def rbi_page(*releases):
@@ -939,6 +972,19 @@ class CommandTest(NseFilesTest):
                 fetch.side_effect = [stock_reply(*latest), fund_reply()]
                 self.run_command()
                 self.assertEqual(report.latest(self.data, "DEMO").closes, expected)
+
+    def test_fund_prices_go_back_to_the_first_result(self):
+        """Even one of a stock you've stopped tracking, because it's in the track record too."""
+        (self.data / "alphavantage_key.txt").write_text("MYKEY\n")
+        stopped = self.data / "results" / "STOPPED"
+        stopped.mkdir(parents=True)
+        for first, expected in (("2026-12-01", "2026-08-25"), ("2025-03-10", "2025-03-03")):
+            (stopped / f"{first}.json").touch()
+            with self.subTest(first), patch.object(prices, "_fetch") as fetch:
+                shutil.rmtree(self.data / "prices", ignore_errors=True)
+                fetch.side_effect = [stock_reply(), fund_reply()]
+                self.run_command()
+                self.assertEqual(parse_qs(urlsplit(fetch.call_args.args[0]).query), {"startDate": [expected]})
 
     def test_news_can_warn_but_only_a_regulator_can_lower_the_call(self):
         self.save_filings()

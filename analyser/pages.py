@@ -35,6 +35,10 @@ STRONG_ONES = (f"Market Capitalization > {WORTH}",
                f"Debt to equity < {DEBT_STRONG}")
 DROPPED = 20  # % below the highest price in a year
 
+ENOUGH_WEEKS = 52  # the track record warns that it says little until a line covers this many
+IF_OWNED = {"Buy": "\u201cHold, OK to add\u201d", "Wait": "\u201cHold, don't add\u201d or \u201cHold, watch\u201d",
+            "Avoid": "\u201cConsider selling\u201d"}
+
 # Plain names for FinanceDatabase's sectors.
 SECTORS = {
     "Communication Services": "Telecom and internet",
@@ -117,7 +121,8 @@ def _page(title, *parts, refresh=None):
                tag("link", rel="stylesheet", href="/style.css"))
     body = tag("body",
                tag("header", tag("a", "Stock analyser", href="/"),
-                   tag("nav", tag("a", "Find stocks", href="/find"), tag("a", "Settings", href="/settings"))),
+                   tag("nav", tag("a", "Find stocks", href="/find"), tag("a", "Track record", href="/record"),
+                       tag("a", "Settings", href="/settings"))),
                tag("main", tag("h1", title), [part for part in parts if part]),
                tag("footer", "For your own research, not investment advice. Announcements are from RBI and SEBI, "
                              "headlines from BusinessLine, prices from Alpha Vantage and mfapi.in, what investors say "
@@ -362,6 +367,67 @@ def _tick_box(company, tracked):
 
 def _short_name(company):
     return re.sub(r"^The | (Limited|Ltd\.?)$", "", company.name)
+
+
+def record(found, odd):
+    """Both come from record.read."""
+    longest = max((line.weeks for lines in found.values() for line in lines), default=0)
+    if longest:
+        intro = [
+            tag("p", "Did the calls help? This is how your stocks did while each call stood, next to a fund that "
+                     "simply holds India's 500 largest companies (the Nifty 500), over the same weeks. Dividends are "
+                     "included in both, but costs and taxes aren't."),
+            tag("p", "Green means the call helped: a \u201cBuy\u201d that did better than the fund, or an "
+                     "\u201cAvoid\u201d that did worse. If most of them aren't green after a few years, an index fund "
+                     "is the simpler choice."),
+            longest < ENOUGH_WEEKS and tag(
+                "p", f"The longest line below covers only {longest} week{'s' if longest > 1 else ''}. That says "
+                     "little, because prices swing a lot in the short run. Wait at least a year before you judge the "
+                     "calls.", class_="notice")]
+    else:
+        intro = [
+            tag("p", "There's nothing to show yet. Later you'll see here whether the calls helped: how your stocks "
+                     "did after each one, next to an index fund."),
+            tag("p", "A stock appears about a week after its first \u201cBuy\u201d, \u201cWait\u201d or "
+                     "\u201cAvoid\u201d. For that it needs its Screener export. It also needs prices, for which you "
+                     "add a free key in ", tag("a", "Settings", href="/settings"), ".")]
+    return _page(
+        "Track record", *intro, [_call_record(call, lines) for call, lines in found.items() if lines],
+        odd and [tag("h2", "Not counted"),
+                 tag("p", "In these weeks the price moved so much that it may have been a bonus, split or demerger. "
+                          "If it was a real loss or gain, take it into account yourself."),
+                 _list(f"{name}: {_signed(change)} in the week to {day:%d %b %Y}" for name, day, change in odd)])
+
+
+def _call_record(call, lines):
+    changes = [(percent_change(1, line.stock), percent_change(1, line.fund)) for line in lines]
+    summary = None
+    if len(lines) > 1:
+        stock, fund = (percent_change(len(lines), sum(amounts)) for amounts in (
+            [line.stock for line in lines], [line.fund for line in lines]))
+        count, hoped = ((sum(stock < fund for stock, fund in changes), "worse") if call == "Avoid" else
+                        (sum(stock > fund for stock, fund in changes), "better"))
+        summary = (f" {count} of {len(lines)} did {hoped} than the fund. On average they changed by {_signed(stock)}, "
+                   f"and the fund by {_signed(fund)}.")
+    return [
+        tag("h2", call),
+        tag("p", f"If you own the stock, this call reads {IF_OWNED[call]}.", summary),
+        _table(("Stock", "Against the fund", "Change", "Fund", "Weeks", "From"), [
+            tag("tr", [tag("td", cell) for cell in (
+                tag("a", line.name, href=stock_url(line.symbol)), _difference(stock - fund, call), _signed(stock),
+                _signed(fund), line.weeks, _day(str(line.start)))])
+            for line, (stock, fund) in zip(lines, changes)])]
+
+
+def _signed(change):
+    return f"{change:+d}%" if change else "0%"
+
+
+def _difference(points, call):
+    if not points:
+        return "The same"
+    tone = "plain" if call == "Wait" else "good" if (points > 0) == (call == "Buy") else "bad"
+    return _badge(f"{abs(points)} point{'s' if abs(points) > 1 else ''} {'better' if points > 0 else 'worse'}", tone)
 
 
 def stock(symbol, item, result, found, thread, history, bank, sources, busy, problem, typed):

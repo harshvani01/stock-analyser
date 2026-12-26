@@ -103,7 +103,7 @@ def remove_stock(data, symbol):
 
 def saved_days(data, symbol):
     """The days it has a result for, newest first."""
-    return sorted((path.stem for path in (data / "results" / symbol).glob("*.json")), reverse=True)
+    return sorted((path.stem for path in (data / "results" / symbol).glob("????-??-??.json")), reverse=True)
 
 
 def read_report(data, symbol, day):
@@ -230,7 +230,9 @@ def check_all(data, today):
     key, failed = prices.read_key(data / "alphavantage_key.txt"), []
     if key:
         codes = {code for group in funds.values() for code in group.values()}
-        failed += prices.update(data / "prices", list(funds), sorted(codes), key, today)
+        first_result = min((date.fromisoformat(days[-1]) for symbol in past_symbols(data)
+                            if (days := saved_days(data, symbol))), default=today)
+        failed += prices.update(data / "prices", list(funds), sorted(codes), key, today, first_result)
     else:
         warnings.append("There's no Alpha Vantage key, so there are no new daily prices. Without them there's no dip "
                         "check, and P/E or P/B is from the day you exported each file.")

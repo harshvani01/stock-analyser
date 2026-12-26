@@ -210,10 +210,19 @@ Members share their posts under [CC BY-NC-SA 3.0](https://creativecommons.org/li
 
 Reddit's posts aren't shown, because Reddit has to approve each program that reads them. **Look further** links to a search of r/IndianStockMarket instead, along with Google News and the company's rivals, owners and annual reports on Screener.
 
+## Track record
+
+**Track record**, at the top of every page, shows whether the calls helped. For "Buy", "Wait" and "Avoid", it lists how your stocks did while that call stood, next to a Nifty 500 index fund over the same weeks. Dividends are included in both, but costs and taxes aren't.
+
+- It goes back to your first check. It needs an Alpha Vantage key, but you can add that later, because older prices come with it.
+- Prices are weekly, so a call counts from the end of its week. One that changed again before then doesn't count, and neither does a week if the app hadn't checked your stocks in the seven days before it.
+- A week in which the price fell by 30% or rose by 50% isn't counted, because that may have been a bonus, split or demerger. The page lists those weeks, so you can judge them yourself.
+- Stocks you stop tracking stay in it up to that day, so removing the bad ones doesn't make it look better.
+- Give it at least a year. In the short run, a price says little about the call.
+
 ## Not built yet
 
-- Rules for NBFCs, insurers and other financial companies
-- A track record that shows how past calls did against the market. Every day's results are already saved, so it can go back to your first check
+Rules for NBFCs, insurers and other financial companies.
 
 ## Tests and publishing
 

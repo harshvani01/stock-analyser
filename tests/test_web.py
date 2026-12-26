@@ -12,7 +12,8 @@ from unittest.mock import patch
 
 from analyser import companies, daily, forum, holdings, mail, news, report, web
 
-from .test_analyser import EXPORT, TODAY, NseFilesTest, make_bank, make_company, write_export, write_workbook
+from .test_analyser import (
+    EXPORT, TODAY, NseFilesTest, fund_reply, make_bank, make_company, stock_reply, write_export, write_workbook)
 
 
 class Clock(date):
@@ -341,6 +342,21 @@ class WebTest(NseFilesTest):
                      '<rect x="21" y="0.0" width="8" height="75.0"><title>Latest: \u20b9150 crore</title></rect>',
                      '<tr><th>Mar 2026</th><td>\u2013</td></tr>',
                      '10% below its highest', '<polyline points="0,100.0 1,0.0 2,50.0">'):
+            self.assertIn(text, page)
+
+    def test_the_track_record_says_whether_the_calls_helped(self):
+        self.assertIn("There's nothing to show yet.", self.page("/record"))
+        (self.data / "prices").mkdir()
+        (self.data / "prices" / "147625.json").write_text(fund_reply(100, 105))
+        for symbol, call, price in (
+                ("UP", "Buy", 110), ("SLOW", "Buy", 104), ("DOWN", "Avoid", 97), ("FLY", "Avoid", 119)):
+            (self.data / "prices" / f"{symbol}.csv").write_text(stock_reply(100, price))
+            self.save_result(symbol, day="2026-12-15", watch=call)
+        page = self.page("/record")
+        for text in ("covers only 1 week.", '<span class="badge good">5 points better</span>',
+                     '<span class="badge bad">1 point worse</span>', '<span class="badge good">8 points worse</span>',
+                     "1 of 2 did better than the fund. On average they changed by +7%, and the fund by +5%.",
+                     "1 of 2 did worse than the fund. On average they changed by +8%, and the fund by +5%."):
             self.assertIn(text, page)
 
     def set_time(self, text):

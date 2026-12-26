@@ -2,12 +2,11 @@
 
 Tune the cut-offs below. They work on whole percentages, like the ones shown, so you can check a result by eye.
 """
-from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import date, timedelta
 from itertools import pairwise
 
-from .prices import MAX_AGE
+from .prices import fund_growth
 from .scorecard import next_quarter, percent_change, results_due
 
 WINDOW = timedelta(weeks=13)  # how far back to look for the high
@@ -69,12 +68,8 @@ def _below_highs(weeks, high):
 
 def _change(fund, move):
     """The fund's % change over the days of `move`, or None if it has no prices for them (yet)."""
-    def level(day):
-        i = bisect_right(fund, day, key=lambda price: price[0])
-        return fund[i - 1][1] if i and day - fund[i - 1][0] <= MAX_AGE else None
-
-    before, after = level(move.start), level(move.end)
-    return None if None in (before, after) or fund[-1][0] < move.end else percent_change(before, after)
+    growth = fund_growth(fund, move.start, move.end)
+    return None if growth is None else percent_change(1, growth)
 
 
 def _explains(change, move):
