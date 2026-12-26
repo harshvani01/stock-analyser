@@ -19,6 +19,11 @@ def _position(ref):
     return int(digits), col
 
 
+def sheet_names(path):
+    with zipfile.ZipFile(path) as z:
+        return [sheet.get("name") for sheet in ET.fromstring(z.read("xl/workbook.xml")).iter(f"{_MAIN}sheet")]
+
+
 def read_sheet(path, sheet_name):
     """Return {(row, col): value} for one sheet. Numbers are floats, including dates."""
     with zipfile.ZipFile(path) as z:

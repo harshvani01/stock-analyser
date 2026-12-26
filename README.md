@@ -40,12 +40,14 @@ It then keeps everything in `data\`, which git ignores, so your key and Screener
 2. Upload its Screener export, the first file below. Until you do, the stock shows "Not rated". To add many stocks at once, skip step 1 and upload all their exports on the home page, because each file says which company it's for.
 3. For a bank, also type in its [latest ratios](#banks).
 4. For daily prices and the [dip check](#dips), get a free [Alpha Vantage key](https://www.alphavantage.co/support/#api-key) and save it in **Settings**.
+5. If you own any, upload your [holdings](#stocks-you-own) or type them on each stock's page. You then see what they're worth, and only the call that matters to you.
 
 The other files are for the red-flag checks and sector comparisons. You download them all yourself, because NSE's terms ban automated downloads and Screener has no API.
 
 | File | What it's for | Where to get it | Where to upload it | Get a new one |
 |---|---|---|---|---|
 | Screener export | Fundamentals and price | [screener.in](https://www.screener.in) (free account): open the company, then **Export to Excel** | The home page or the stock's page | After each quarter's results |
+| Holdings | [Stocks you own](#stocks-you-own) | Groww: Profile, Reports, Holdings, then **Stocks - Holdings Statement**. Zerodha's [Console](https://console.zerodha.com): Portfolio, Holdings, then **Download: XLSX** | The home page | After you buy or sell |
 | NSE filings | [Red flags](#red-flags) | [Announcements](https://www.nse.in/companies-listing/corporate-filings-announcements): pick **Equity**, type the company, choose **1Y**, then **Download (.csv)** | The stock's page | Every month |
 | Pledged shares | [Red flags](#red-flags) | [Pledged Data](https://www.nse.in/companies-listing/corporate-filings-pledged-data): **Download (.csv)** | Settings | Every 3 months |
 | Index figures | P/E and P/B of each sector | [All Reports](https://www.nse.in/all-reports): **Daily Snapshot (csv)** | Settings | Every month |
@@ -62,6 +64,18 @@ You don't need the exact name. Small spelling mistakes, old names and well-known
 - It only knows companies listed on NSE, and a new one may be missing at first. You can add that by hand on the page that says it wasn't found.
 - The names come from [FinanceDatabase](https://github.com/JerBouma/FinanceDatabase), under the MIT licence. A copy comes with the program, and it downloads a newer one every week.
 - FinanceDatabase often keeps a company's old name after it changes. RBI and SEBI announcements are matched by the full name, so if a stock shows an old one, add the new one to `RENAMED` in `analyser\companies.py`. Missing brands go in `ALIASES` in `analyser\names.py`.
+
+## Stocks you own
+
+The home page lists these first, with what they're worth, your gain or loss, and how much of your money is in each one. The call is the one for owners, such as "Hold, don't add", and only changes to that one are listed.
+
+Holdings files from Groww and Zerodha work. With another broker, type the number of shares and the average price you paid on each stock's page.
+
+- Every company in the file is added to your stocks. Funds, bonds and companies that aren't on NSE are left out.
+- A new file replaces the last one from the same broker, and what you typed for the stocks in it.
+- Do it again after you buy or sell, and after a bonus or a split, which gives you more shares at a lower price. If a price has fallen by a quarter or more since you entered your shares, it asks for them again, because the loss may not be real.
+- Dividends, charges and taxes aren't counted. Without an Alpha Vantage key, it uses the price in your broker's file.
+- Your holdings stay in the data folder, and they never change a call.
 
 ## Banks
 
@@ -174,7 +188,7 @@ Reddit's posts aren't shown, because Reddit has to approve each program that rea
 ## Not built yet
 
 - Rules for NBFCs, insurers and other financial companies
-- Groww holdings and a morning email
+- A morning email
 - A track record that shows how past calls did against the market. Every day's results are already saved, so it can go back to your first check
 
 ## Tests and publishing

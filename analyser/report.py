@@ -12,7 +12,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import NamedTuple
 
-from . import companies, dips, forum, market, news, prices, redflags, scorecard
+from . import companies, dips, forum, holdings, market, news, prices, redflags, scorecard
 from .banks import read_banks
 from .files import save
 from .screener import parse_export
@@ -35,6 +35,7 @@ class Report:
     close: float | None = None
     close_day: str = ""
     export: str = ""  # whose Screener export it's based on, and how recent
+    export_price: float | None = None  # on the day you exported it
     business: str = ""
     price: str = ""
     own: str = ""
@@ -88,11 +89,12 @@ def add_stock(data, symbol, name):
 
 
 def remove_stock(data, symbol):
-    """Deletes its export too. Its past results stay."""
+    """Deletes its export and the number of shares you own too. Its past results stay."""
     for stock in read_stocks(data):
         if stock.symbol == symbol and stock.export:
             stock.export.unlink()
     forum.forget(data / "forum", symbol)
+    holdings.forget(data, symbol)
     _save_names(data, {other: name for other, name in _read_names(data).items() if other != symbol})
 
 
@@ -110,6 +112,11 @@ def read_report(data, symbol, day):
         return None
 
 
+def latest(data, symbol):
+    """Its newest Report, or None."""
+    return next((result for day in saved_days(data, symbol) if (result := read_report(data, symbol, day))), None)
+
+
 def past_symbols(data):
     """Every stock with saved results, including ones you've stopped tracking."""
     return sorted(path.name for path in (data / "results").glob("*") if path.is_dir())
@@ -117,20 +124,25 @@ def past_symbols(data):
 
 def changes(data, since):
     """[(report, text)] for each new call, red flag or dip from that day on, newest first."""
-    found = []
+    found, held = [], holdings.owned(holdings.read(data))
     for stock in read_stocks(data):
+        calls = holdings.calls(stock.symbol, held)
         for day, before in pairwise(saved_days(data, stock.symbol)):
             if day < str(since):
                 break
             new, old = read_report(data, stock.symbol, day), read_report(data, stock.symbol, before)
             if new and old:
-                found += [(new, text) for text in _compare(old, new)]
+                found += [(new, text) for text in _compare(old, new, calls)]
     return sorted(found, key=lambda change: change[0].day, reverse=True)
 
 
-def _compare(old, new):
-    lines = [f"if you {what}, \u201c{before}\u201d is now \u201c{after}\u201d" for what, before, after in (
-        ("own it", old.own, new.own), ("are watching", old.watch, new.watch)) if before != after]
+def _compare(old, new, calls):
+    lines = []
+    for label, call in calls:
+        before, after = getattr(old, call), getattr(new, call)
+        if before != after:
+            condition = f"{label[0].lower()}{label[1:]}, " if len(calls) > 1 else ""
+            lines.append(f"{condition}\u201c{before}\u201d is now \u201c{after}\u201d")
     known = {text for text, _ in old.flags}
     lines += [f"new red flag, {text}" for text, _ in new.flags if text not in known]
     if new.message and not old.message:
@@ -223,6 +235,7 @@ def check_all(data, today):
             close=weeks[-1].close if weeks else None,
             close_day=str(weeks[-1].day) if weeks else "",
             export=f"{company.name}, results to {results_day:%d %b %Y}" if results_day else "",
+            export_price=company.price if company else None,
             business=result.business, price=result.price or "", own=result.own, watch=result.watch,
             held_back=result.held_back,
             message=dips.message(company, result, check, dip, serious_news),

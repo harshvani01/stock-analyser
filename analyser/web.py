@@ -17,7 +17,7 @@ from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
-from . import banks, companies, forum, market, news, pages, redflags, report, uploads
+from . import banks, companies, forum, holdings, market, news, pages, redflags, report, uploads
 from .__main__ import DEFAULT_DATA
 from .daily import DailyCheck
 from .files import save
@@ -138,6 +138,15 @@ class Site:
                 except ValueError as error:
                     raise Mistake(f"That isn't the address of a ValuePickr thread: {error}.") from None
                 place = f"{pages.stock_url(stock.symbol)}?checking"
+            case ["stock", symbol, "holding"]:
+                stock = self._tracked(symbol)
+                result = report.latest(self.data, stock.symbol)
+                try:
+                    holdings.save_typed(self.data, stock.symbol, typed.get("shares", ""), typed.get("average", ""),
+                                        date.today(), result and result.close)
+                except ValueError as error:
+                    raise Mistake(f"Your shares weren't saved: {error}.") from None
+                return pages.stock_url(stock.symbol)
             case ["stock", symbol, "remove"]:
                 report.remove_stock(self.data, self._tracked(symbol).symbol)
                 return "/"
@@ -164,7 +173,7 @@ class Site:
                 return pages.choices(text, found, listed, problem, typed)
             case ["" | "add" | "upload" | "check"]:
                 return self._home(problem, typed)
-            case ["stock", symbol] | ["stock", symbol, "files" | "bank" | "thread" | "remove"]:
+            case ["stock", symbol] | ["stock", symbol, "files" | "bank" | "thread" | "holding" | "remove"]:
                 return self._stock(symbol.upper(), query.get("day", [None])[0], problem, typed)
             case ["settings"] | ["settings", "key" | "files"]:
                 return self._settings("saved" in query, problem)
@@ -173,13 +182,11 @@ class Site:
     def _home(self, problem, typed):
         stocks = report.read_stocks(self.data)
         tracked = {stock.symbol for stock in stocks}
-        latest = {symbol: report.read_report(self.data, symbol, day)
-                  for symbol in tracked for day in report.saved_days(self.data, symbol)[:1]}
         return pages.home(
-            [(stock, latest.get(stock.symbol)) for stock in stocks],
+            [(stock, report.latest(self.data, stock.symbol)) for stock in stocks],
             report.changes(self.data, date.today() - timedelta(days=7)),
             [symbol for symbol in report.past_symbols(self.data) if symbol not in tracked],
-            companies.read(self.data), self.check.last, self.check.busy, problem, typed)
+            companies.read(self.data), holdings.read(self.data), self.check.last, self.check.busy, problem, typed)
 
     def _stock(self, symbol, day, problem, typed):
         stock = next((stock for stock in report.read_stocks(self.data) if stock.symbol == symbol), None)
@@ -198,7 +205,8 @@ class Site:
         except (OSError, ValueError):  # the home page says what's wrong with it
             bank = None
         thread = forum.find(self.data / "forum", symbol)
-        return pages.stock(symbol, stock, shown, found, thread, history, bank, self.check.busy, problem, typed)
+        return pages.stock(symbol, stock, shown, found, thread, history, bank, holdings.read(self.data),
+                           self.check.busy, problem, typed)
 
     def _settings(self, saved, problem):
         folder = self.data / "nse"

@@ -50,6 +50,7 @@ class Company(NamedTuple):
     symbol: str
     name: str
     former: tuple = ()  # old symbols and names
+    isin: str = ""
 
 
 def read(folder):
@@ -69,7 +70,7 @@ def _newest(folder):
 def _load(path):
     with path.open(encoding="utf-8", newline="") as f:
         day = date.fromisoformat(next(f, "").split()[-1])
-        return day, [Company(row["symbol"], row["name"], tuple(filter(None, row["former"].split("; "))))
+        return day, [Company(row["symbol"], row["name"], tuple(filter(None, row["former"].split("; "))), row["isin"])
                      for row in csv.DictReader(f, restval="")]
 
 
@@ -91,7 +92,7 @@ def _renew(path, today):
         raise ValueError(f"it has only {len(listed)} companies")
     text = io.StringIO()
     text.write(f"# From https://github.com/JerBouma/FinanceDatabase on {today}\r\n")
-    rows = [(symbol, name, "; ".join(former)) for symbol, name, former in listed]
+    rows = [company._replace(former="; ".join(company.former)) for company in listed]
     csv.writer(text).writerows([Company._fields, *rows])
     save(path, text.getvalue())
 
@@ -125,8 +126,8 @@ def parse(files):
     for row in listed:
         if row["name"] in RENAMED:
             former[row["symbol"]].append(row["name"])
-    return [Company(row["symbol"], RENAMED.get(row["name"], row["name"]), tuple(dict.fromkeys(former[row["symbol"]])))
-            for row in listed]
+    return [Company(row["symbol"], RENAMED.get(row["name"], row["name"]), tuple(dict.fromkeys(former[row["symbol"]])),
+                    row["isin"]) for row in listed]
 
 
 def _words(text):
@@ -149,6 +150,15 @@ def named(name, listed):
     for names in (lambda company: [company.name], lambda company: [company.symbol, *ALIASES.get(company.symbol, ())],
                   lambda company: company.former):
         found = [company for company in listed if wanted in map(_spelled, names(company))]
+        if found:
+            return found[0] if len(found) == 1 else None
+    return None
+
+
+def with_isin(isin, listed):
+    """The Company whose shares have this ISIN, or had it before a split. None if there isn't one, or more than one."""
+    for length in (12, 7):  # the first 7 characters stay the same in a split
+        found = [company for company in listed if company.isin[:length] == isin[:length]]
         if found:
             return found[0] if len(found) == 1 else None
     return None

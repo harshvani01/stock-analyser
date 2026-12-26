@@ -14,7 +14,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from analyser import __main__ as command
-from analyser import companies, dips, forum, names, news, prices, redflags, report
+from analyser import companies, dips, forum, holdings, names, news, prices, redflags, report
 from analyser.banks import BankFigures, read_banks
 from analyser.market import index_ratios, sector_ratio
 from analyser.scorecard import Result, hold_back, latest_due_quarter, rate
@@ -774,13 +774,13 @@ class CompanyTest(FolderTest):
             ("ZOMATO.NS", "Zomato Limited", "INE758T01015", "", "True"),
             ("GONE.NS", "Gone Limited", "INE002A01018", "", "True")])
         self.assertEqual(companies.parse([text.getvalue().encode()]), [
-            ("ETERNAL", "Eternal Limited", ("ZOMATO", "Zomato Limited")),
-            ("ESCORTS", "Escorts Kubota Limited", ("Escorts Limited",)),  # the source has its old name
-            ("SMALL", "Small Limited", ())])
+            ("ETERNAL", "Eternal Limited", ("ZOMATO", "Zomato Limited"), "INE758T01015"),
+            ("ESCORTS", "Escorts Kubota Limited", ("Escorts Limited",), "INE042A01014"),  # the source has its old name
+            ("SMALL", "Small Limited", (), "INE001A01011")])
 
     def test_list_is_renewed_weekly_and_a_failure_keeps_the_old_one(self):
         shipped, saved = self.folder / "companies.csv", self.folder / "data" / "companies.csv"
-        shipped.write_text(f"# Made on {TODAY - timedelta(days=7)}\nsymbol,name,former\nOLD,Old Limited,\n")
+        shipped.write_text(f"# Made on {TODAY - timedelta(days=7)}\nsymbol,name,former,isin\nOLD,Old Limited,,\n")
         files = [f"symbol,name,isin,market_cap,delisted\n{symbol}.NS,A Limited,INE001A01011,,False\n".encode()
                  for symbol in ("NEW", "TOO")]
 
@@ -799,6 +799,40 @@ class CompanyTest(FolderTest):
         self.assertEqual(update(TODAY + timedelta(days=6), files), (["NEW", "TOO"], False))
         saved.write_text("")
         self.assertEqual(update(TODAY + timedelta(days=6), OSError("offline")), (["OLD"], True))
+
+
+class HoldingsTest(FolderTest):
+    IN_FILE = "in your broker's file"
+
+    def test_reads_both_brokers_files(self):
+        """The tables start in different places, numbers can be text, and pledged shares are still yours."""
+        groww = ["Stock Name", "ISIN", "Quantity", "Average buy price", "Buy value", "Closing price"]
+        zerodha = [None, "Symbol", "ISIN", "Quantity Available", "Quantity Discrepant", "Quantity Long Term",
+                   "Quantity Pledged (Margin)", "Quantity Pledged (Loan)", "Average Price", "Previous Closing Price"]
+        for broker, sheets, expected in (
+                ("Groww", {"Holdings": {
+                    1: ["Name", "A Person"], 12: groww, 13: ["DEMO LTD", "INE001A01011", "1,250", "1,495.25", 1, 1500],
+                    14: ["SOLD LTD", "INE002A01018", 0, 10, 0, 10], 15: ["Total", None, 1250]}},
+                 ("DEMO LTD", "INE001A01011", (1250, 1495.25, 1500, self.IN_FILE))),
+                ("Zerodha", {
+                    "Equity": {23: zerodha, 24: [None, "DEMO", "INE001A01011", 5, 1, 4, 3, 2, 100, 110]},
+                    "Mutual Funds": {23: zerodha, 24: [None, "FUND", "INF204KB17I5", 7, 0, 0, 0, 0, 10, 11]}},
+                 ("DEMO", "INE001A01011", (11, 100, 110, self.IN_FILE)))):
+            with self.subTest(broker):
+                workbook = io.BytesIO()
+                write_workbook(workbook, sheets)
+                self.assertEqual(holdings.read_file(workbook), (broker, [expected]))
+
+    def test_a_new_file_replaces_the_same_brokers_and_what_you_typed(self):
+        def owned_after(broker, *holding):
+            held = {"DEMO": holdings.Holding(*holding, self.IN_FILE)} if holding else {}
+            holdings.save_broker(self.folder, broker, held, [], TODAY)
+            return holdings.owned(holdings.read(self.folder)).get("DEMO")
+
+        holdings.save_typed(self.folder, "DEMO", "5", "", TODAY)
+        self.assertEqual(owned_after("Groww", 10, 100, 120), (10, 100, 120, self.IN_FILE))
+        self.assertEqual(owned_after("Zerodha", 30, 200, 130), (40, 175, 130, self.IN_FILE))
+        self.assertEqual(owned_after("Groww"), (30, 200, 130, self.IN_FILE))
 
 
 class CommandTest(NseFilesTest):
@@ -828,6 +862,14 @@ class CommandTest(NseFilesTest):
         self.save_filings(("Resignation", "Resignation of Mr B as Chairman of the company"))
         output = self.run_command()
         for text in ("If you're watching: Wait", "Lowered because of the red flags", "Resignation of Mr B as Chairman"):
+            self.assertIn(text, output)
+
+    def test_prints_what_your_shares_are_worth(self):
+        holdings.save_typed(self.data, "DEMO", "1500", "80", TODAY)
+        output = self.run_command()
+        for text in ("They're worth \u20b91,50,000 in all, which is \u20b930,000 (25%) more than you paid.",
+                     "You own 1,500 shares, bought at \u20b980.00 on average. At \u20b9100.00 in its Screener export",
+                     "  You own it: Hold, don't add\n"):
             self.assertIn(text, output)
 
     def test_explains_a_fall_with_new_prices(self):
@@ -875,27 +917,36 @@ class CommandTest(NseFilesTest):
 
 
 def write_export(path, rows):
-    """Minimal workbook with a 'Data Sheet' tab using shared strings, as Excel does."""
-    strings, xml_rows = [], []
-    for number, values in rows.items():
-        cells = []
-        for column, value in enumerate(values):
-            ref = f"{chr(ord('A') + column)}{number}"
-            if isinstance(value, str):
-                strings.append(value.replace("&", "&amp;"))
-                cells.append(f'<c r="{ref}" t="s"><v>{len(strings) - 1}</v></c>')
-            elif value is not None:
-                cells.append(f'<c r="{ref}"><v>{value}</v></c>')
-        xml_rows.append(f'<row r="{number}">{"".join(cells)}</row>')
+    write_workbook(path, {"Data Sheet": rows})
+
+
+def write_workbook(path, sheets):
+    """`sheets` has {row number: values} for each sheet's name. Text goes in shared strings, as Excel does it."""
     main = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
     rel = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+    strings, names, links = [], [], []
     with zipfile.ZipFile(path, "w") as z:
-        z.writestr("xl/workbook.xml", f'<workbook {main} {rel}><sheets><sheet name="Data Sheet" r:id="rId1"/></sheets></workbook>')
+        for sheet, (name, rows) in enumerate(sheets.items(), 1):
+            names.append(f'<sheet name="{name}" r:id="rId{sheet}"/>')
+            links.append(f'<Relationship Id="rId{sheet}" Target="worksheets/sheet{sheet}.xml"/>')
+            xml_rows = []
+            for number, values in rows.items():
+                cells = []
+                for column, value in enumerate(values):
+                    ref = f"{chr(ord('A') + column)}{number}"
+                    if isinstance(value, str):
+                        strings.append(value.replace("&", "&amp;"))
+                        cells.append(f'<c r="{ref}" t="s"><v>{len(strings) - 1}</v></c>')
+                    elif value is not None:
+                        cells.append(f'<c r="{ref}"><v>{value}</v></c>')
+                xml_rows.append(f'<row r="{number}">{"".join(cells)}</row>')
+            z.writestr(f"xl/worksheets/sheet{sheet}.xml",
+                       f"<worksheet {main}><sheetData>{''.join(xml_rows)}</sheetData></worksheet>")
+        z.writestr("xl/workbook.xml", f"<workbook {main} {rel}><sheets>{''.join(names)}</sheets></workbook>")
         z.writestr("xl/_rels/workbook.xml.rels",
                    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-                   '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>')
+                   f"{''.join(links)}</Relationships>")
         z.writestr("xl/sharedStrings.xml", f"<sst {main}>{''.join(f'<si><t>{s}</t></si>' for s in strings)}</sst>")
-        z.writestr("xl/worksheets/sheet1.xml", f"<worksheet {main}><sheetData>{''.join(xml_rows)}</sheetData></worksheet>")
 
 
 YEARS = [None, 45382, 45747, 46112]  # 31 March 2024, 2025, 2026

@@ -6,7 +6,7 @@ from datetime import date, datetime
 from html import escape
 from urllib.parse import quote, urlencode
 
-from . import companies, forum
+from . import companies, forum, holdings
 from .daily import CHECK_HOUR
 
 EMPTY = {"input", "link", "meta"}  # elements that have no closing tag
@@ -54,8 +54,8 @@ def _day(text):
     return f"{date.fromisoformat(text):%d %b %Y}"
 
 
-def _badge(text):
-    tone = "good" if text in GOOD else "bad" if text in BAD else "plain"
+def _badge(text, tone=None):
+    tone = tone or ("good" if text in GOOD else "bad" if text in BAD else "plain")
     return tag("span", text, class_=f"badge {tone}")
 
 
@@ -113,53 +113,104 @@ def _problem(text):
     return text and tag("p", text, class_="problem", role="alert")
 
 
-def _results(first_title, rows):
-    """A table with a line for each (first cell, report.Report or None)."""
-    titles = (first_title, "If you own it", "If you're watching", "Business", "Price", "Last close", "Red flags")
+def _table(titles, lines):
+    return tag("div", tag("table", tag("thead", tag("tr", [tag("th", title) for title in titles])),
+                          tag("tbody", lines)), class_="wide")
+
+
+def _results(first_title, rows, calls, more=("Latest price",)):
+    """A table with a line for each (first cell, report.Report or None, the cells under the `more` titles).
+
+    `calls` are (title, the Report field with the call).
+    """
     lines = []
-    for first, result in rows:
-        if not result:
-            lines.append(tag("tr", tag("td", first), tag("td", "Not checked yet", colspan=len(titles) - 1)))
-            continue
-        close = "Not known"
-        if result.close:
-            close = f"\u20b9{result.close:,.2f} on {date.fromisoformat(result.close_day):%d %b}"
-        flags = str(len(result.flags)) if result.flags else "None so far" if result.unchecked else "None"
-        calls = (result.own, result.watch, result.business, result.price or "Unknown")
-        lines.append(tag(
-            "tr", tag("td", first),
-            tag("td", _badge("Not rated"), colspan=len(calls)) if result.business == "Not rated" else
-            [tag("td", _badge(text)) for text in calls],
-            tag("td", close), tag("td", tag("span", flags, class_="badge bad" if result.flags else None))))
-    head = tag("thead", tag("tr", [tag("th", title) for title in titles]))
-    return tag("div", tag("table", head, tag("tbody", lines)), class_="wide")
+    for first, result, cells in rows:
+        if result and result.business != "Not rated":
+            ratings = [tag("td", _badge(text)) for text in (
+                *(getattr(result, call) for _, call in calls), result.business, result.price or "Unknown")]
+        else:
+            ratings = tag("td", _badge("Not rated") if result else "Not checked yet", colspan=len(calls) + 2)
+        flags = None
+        if result:
+            flags = (_badge(len(result.flags), "bad") if result.flags else
+                     "None so far" if result.unchecked else "None")
+        lines.append(tag("tr", tag("td", first), ratings, [tag("td", cell) for cell in cells], tag("td", flags)))
+    return _table((first_title, *(title for title, _ in calls), "Business", "Price", *more, "Red flags"), lines)
 
 
-def home(rows, changes, stopped, listed, last, busy, problem, typed):
+def _latest_price(result):
+    price, where = holdings.latest_price(result)
+    return f"{holdings.rupees(price, 2)} {where}" if price else "Not known"
+
+
+def home(rows, changes, stopped, listed, sources, last, busy, problem, typed):
     """`rows` are (report.Stock, its latest Report or None). `stopped` are the symbols you no longer track.
 
-    `listed` has every companies.Company, and `last` comes from daily.DailyCheck.
+    `listed` has every companies.Company, `sources` comes from holdings.read, and `last` from daily.DailyCheck.
     """
-    stocks = [([tag("a", result.name if result else stock.name or stock.symbol, href=stock_url(stock.symbol)),
-                tag("small", stock.symbol),
-                result and [tag("p", line) for line in [*_needed(stock, result), *result.message[:1]]],
-                tag("p", "Some recent headlines sound serious.") if result and result.serious_news else None], result)
-              for stock, result in rows]
+    held = holdings.owned(sources)
+    owned = [row for row in rows if row[0].symbol in held]
+    watched = [(_about(*row), row[1], [_latest_price(row[1])]) for row in rows if row[0].symbol not in held]
     return _page(
         "Your stocks",
         _problem(problem),
         rows and _status(last, busy),
-        _results("Stock", stocks) if rows else tag("p", "You aren't tracking any stocks yet. Add the first one below."),
+        None if rows else tag("p", "You aren't tracking any stocks yet. Add the first one below, or upload your "
+                                   "broker's holdings file to add all the ones you own."),
+        owned and _owned(owned, held, sources),
+        watched and [
+            tag("h2", "Stocks you're watching") if owned else None,
+            _results("Stock", watched, [("What to do", "watch")] if owned else holdings.calls("", {})),
+            None if owned else tag("p", "Own any of these? Type your shares on the stock's page, or upload your "
+                                        "broker's holdings file below. Then you see only the call that matters to "
+                                        "you, and what your shares are worth.", class_="muted")],
         rows and [tag("h2", "Changes in the last 7 days"), _changes(changes)],
         _add_form("Add a stock", listed, typed.get("company")),
         tag("section", tag("h2", "Add or update several at once"),
-            tag("p", "Open each company on ", _outside("Screener", SCREENER), ", sign in (a free account is enough) "
-                     "and click ", tag("b", "Export to Excel"), ". Then upload all the files here. New companies are "
-                     "added, and the ones you already have get their latest figures."),
+            _list([
+                [tag("b", "Fundamentals: "), "open each company on ", _outside("Screener", SCREENER), ", sign in (a "
+                 "free account is enough) and click ", tag("b", "Export to Excel"), ". You can upload many of these "
+                 "files together. New companies are added, and the ones you have get their latest figures."],
+                [tag("b", "Your shares: "), "in Groww, open Profile, Reports, Holdings and download ",
+                 tag("b", "Stocks - Holdings Statement"), ". For Zerodha, open Portfolio, Holdings in Console and "
+                 "click ", tag("b", "Download: XLSX"), ". Upload a new one whenever you buy or sell."]]),
             _form("/upload", _files_field(), button="Upload")),
         stopped and tag("p", "No longer tracked: ",
                         [[", " if i else None, tag("a", symbol, href=stock_url(symbol))]
                          for i, symbol in enumerate(stopped)]))
+
+
+def _about(item, result):
+    """The first cell of a stock's line on the home page."""
+    return [tag("a", result.name if result else item.name or item.symbol, href=stock_url(item.symbol)),
+            tag("small", item.symbol),
+            result and [tag("p", line) for line in [*_needed(item, result), *result.message[:1]]],
+            tag("p", "Some recent headlines sound serious.") if result and result.serious_news else None]
+
+
+def _owned(rows, held, sources):
+    """The stocks you own, with the most valuable ones first."""
+    worth = {item.symbol: holdings.worth(held[item.symbol], result) for item, result in rows}
+    total = sum(now.value or 0 for now in worth.values())
+    lines = []
+    for item, result in sorted(rows, key=lambda row: worth[row[0].symbol].value or 0, reverse=True):
+        now, shares = worth[item.symbol], holdings.count(held[item.symbol].shares)
+        why = holdings.outdated(held[item.symbol], result)
+        gain = "Not known" if now.gain is None else _badge(
+            f"{'Up' if now.gain > 0 else 'Down'} {holdings.rupees(abs(now.gain))} ({abs(now.percent)}%)",
+            "good" if now.gain > 0 else "bad") if round(now.gain) else "None"
+        lines.append((_about(item, result), result, [
+            [holdings.rupees(now.value), tag("p", f"{shares} at {holdings.rupees(now.price, 2)} {now.where}")]
+            if now.value else ["Not known", tag("p", f"{shares}. {why}" if why else shares)],
+            gain, f"{now.value / total:.0%}" if now.value else None]))
+    return [
+        tag("h2", "Stocks you own"),
+        tag("p", holdings.summary({symbol: held[symbol] for symbol in worth}, {
+            item.symbol: result for item, result in rows})),
+        _results("Stock", lines, [("What to do", "own")], ("Worth now", "Gain or loss", "Share of total")),
+        [tag("p", f"From your {broker} file of {_day(source.day)}.", source.left_out and (
+            f" Not counted, because they aren't shares of companies on NSE: {', '.join(source.left_out)}."),
+            class_="muted") for broker, source in sources.items() if broker != holdings.TYPED]]
 
 
 def _is_unrated_bank(result):
@@ -239,14 +290,15 @@ def choices(text, found, listed, problem, typed):
             open="" if problem or not found else None))
 
 
-def stock(symbol, item, result, found, thread, history, bank, busy, problem, typed):
+def stock(symbol, item, result, found, thread, history, bank, sources, busy, problem, typed):
     """`item` is its report.Stock, or None if you've stopped tracking it. `history` has every Report, newest first.
 
-    `found` comes from news.find, or is None if `result` isn't the latest. `thread` comes from forum.find, and `bank`
-    is its banks.BankFigures, if any.
+    `found` comes from news.find, or is None if `result` isn't the latest. `thread` comes from forum.find, `bank` is its
+    banks.BankFigures, if any, and `sources` comes from holdings.read.
     """
     past = result and result.day != history[0].day
     editable = item and not past
+    held = holdings.owned(sources) if editable else {}
     files = editable and _files(symbol, item)
     bank_form = editable and _bank_form(symbol, item, result, bank, typed)
     bank_first = result and _is_unrated_bank(result)
@@ -260,22 +312,25 @@ def stock(symbol, item, result, found, thread, history, bank, busy, problem, typ
                      class_="notice"),
         not item and tag("p", "You've stopped tracking this stock. To start again, ",
                          tag("a", "add it", href="/"), ".", class_="notice"),
+        symbol in held and tag("p", holdings.describe(held[symbol], result)),
         files if editable and not item.export else None,
         bank_form if bank_first else None,
-        _result(result, found, editable and _opinions(symbol, thread, typed)) if result else
-        tag("p", "It hasn't been checked yet."),
+        _result(result, found, editable and _opinions(symbol, thread, typed), holdings.calls(symbol, held))
+        if result else tag("p", "It hasn't been checked yet."),
         history and [tag("h2", "Past results"), tag("div", _results("Day", [
-            (tag("a", tag("time", _day(old.day)), href=stock_url(symbol, old.day)), old) for old in history]),
-            class_="history")],
+            (tag("a", tag("time", _day(old.day)), href=stock_url(symbol, old.day)), old, [_latest_price(old)])
+            for old in history], holdings.calls("", {})), class_="history")],
         files if editable and item.export else None,
         None if bank_first else bank_form,
+        editable and _shares_form(symbol, held.get(symbol), sources, typed),
         editable and tag("details", tag("summary", "Stop tracking"),
-                         tag("p", "This deletes its Screener export. Its past results stay."),
+                         tag("p", "This deletes its Screener export and the number of shares you own. Its past "
+                                  "results stay."),
                          _form(f"{stock_url(symbol)}/remove", button=f"Stop tracking {symbol}")))
 
 
-def _result(result, found, opinions):
-    calls = (("If you own it", result.own), ("If you're watching", result.watch), ("Business", result.business),
+def _result(result, found, opinions, calls):
+    calls = (*((label, getattr(result, call)) for label, call in calls), ("Business", result.business),
              ("Price", result.price or "Unknown"))
     details = [*result.areas, *((name, "", detail) for name, detail in (
         ("Price", result.price_detail), ("Dip", result.dip)) if detail)]
@@ -383,6 +438,27 @@ def _bank_form(symbol, item, result, bank, typed):
         open="" if needed else None)
 
 
+def _shares_form(symbol, holding, sources, typed):
+    files = [f"{broker} file of {_day(source.day)}" for broker, source in sources.items()
+             if broker != holdings.TYPED and symbol in source.held]
+    saved = {"shares": holding.shares, "average": holding.average} if holding else {}
+    # No thousands separators here, because browsers don't accept them in a number box.
+    shown = {name: f"{amount:.4f}".rstrip("0").rstrip(".") for name, amount in saved.items() if amount} | typed
+    amount = {"type": "number", "min": 0, "step": "any"}
+    return tag(
+        "details", tag("summary", "Your shares"),
+        tag("p", f"From your {' and your '.join(files)}. What you save here replaces that, until you upload a newer "
+                 "file.") if files else None,
+        tag("p", "Change these after you buy or sell, and after a split or a bonus issue. Leave both empty if you own "
+                 "none."),
+        _form(f"{stock_url(symbol)}/holding",
+              _field("How many you own", name="shares", value=shown.get("shares"), **amount),
+              _field("Average price you paid, \u20b9", "Your broker shows it. Without it, you don't see your gain or "
+                     "loss.", name="average", value=shown.get("average"), **amount),
+              button="Save"),
+        open="" if "shares" in typed else None)
+
+
 def settings(has_key, index_day, list_day, pledge_day, saved, problem):
     """The days are those of the saved NSE files, or None if there isn't one."""
     files = (
@@ -406,9 +482,9 @@ def settings(has_key, index_day, list_day, pledge_day, saved, problem):
         tag("section", tag("h2", "NSE files for all your stocks"),
             tag("p", "NSE doesn't allow automated downloads, so download these yourself and upload them here with the "
                      "names NSE gave them. Each company's filings go here too, or on its own page."),
-            tag("div", tag("table", tag("thead", tag("tr", [tag("th", title) for title in titles])), tag("tbody", [
+            _table(titles, [
                 tag("tr", tag("td", name), tag("td", use),
                     tag("td", tag("time", f"{day:%d %b %Y}") if day else _badge("Not saved")), tag("td", often),
                     tag("td", link, ": ", tag("b", button)))
-                for name, use, day, often, link, button in files])), class_="wide"),
+                for name, use, day, often, link, button in files]),
             _form("/settings/files", _files_field(), button="Upload")))

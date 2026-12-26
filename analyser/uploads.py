@@ -3,11 +3,12 @@ import csv
 import hashlib
 import io
 import re
+from datetime import date
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import companies, market, redflags, report
+from . import companies, holdings, market, redflags, report
 from .files import save
 from .screener import parse_export
 
@@ -24,23 +25,27 @@ def save_all(data, files, stock=None):
     """Saves each (name, content) where the check looks for it, or none of them if one can't be used.
 
     A Screener export is for `stock`, a report.Stock. Without one, it's for the company it names, which gets added.
+    A broker's holdings file adds every company whose shares are in it.
     """
     if not files:
         raise Mistake("Choose a file first.")
-    steps, problems, exports = [], [], {}
+    steps, problems, used = [], [], {}  # used: symbol or broker -> the name of the file for it
     for name, content in files:
         try:
             if not is_workbook(content):
                 steps.append(partial(save, data / "nse" / _nse_name(name, content), content))
-                continue
-            company = _read_export(name, content).name
-            found = stock or _stock_called(company, data, name)
-            if found.symbol in exports:
-                raise Mistake(f"{exports[found.symbol]} and {name} are both for {company}. Upload only the newer one.")
-            exports[found.symbol] = name
-            if not stock:
-                steps.append(partial(report.add_stock, data, found.symbol, found.name))
-            steps.append(partial(save, found.export or data / "screener" / f"{found.symbol}.xlsx", content))
+            elif export := _read(parse_export, content):
+                found = stock or _stock_called(export.name, data, name)
+                _use_once(used, found.symbol, name, f"for {export.name}")
+                if not stock:
+                    steps.append(partial(report.add_stock, data, found.symbol, found.name))
+                steps.append(partial(save, found.export or data / "screener" / f"{found.symbol}.xlsx", content))
+            elif owned := _read(holdings.read_file, content):
+                broker, rows = owned
+                _use_once(used, broker, name, f"from {broker}")
+                steps += _own(data, broker, rows, name)
+            else:
+                raise _unusable(name)
         except Mistake as mistake:
             problems.append(str(mistake))
     if problems:
@@ -49,21 +54,54 @@ def save_all(data, files, stock=None):
         step()
 
 
-def _read_export(name, content):
+def _use_once(used, key, name, about):
+    if key in used:
+        raise Mistake(f"{used[key]} and {name} are both {about}. Upload only the newer one.")
+    used[key] = name
+
+
+def _read(parse, content):
+    """None if it isn't the kind of workbook that `parse` is for."""
     try:
-        return parse_export(io.BytesIO(content))
-    except Exception:  # there are many ways to not be a Screener export
-        raise Mistake(f"{name} isn't a Screener export. Click Export to Excel on the company's Screener page, "
-                      "and upload that file unchanged.") from None
+        return parse(io.BytesIO(content))
+    except Exception:  # there are many ways to be another kind
+        return None
+
+
+def _unusable(name):
+    return Mistake(f"{name} isn't a file this can use. Upload a Screener export, a holdings file from Groww or "
+                   "Zerodha's Console, or one of NSE's files, exactly as you downloaded it.")
+
+
+def _own(data, broker, rows, name):
+    """The steps that save the shares in a broker's file and add the stocks. Funds and bonds are left out."""
+    listed, held, left_out, steps = _listed(data, report.read_stocks(data)), {}, [], []
+    for title, isin, holding in rows:
+        company = None
+        if companies.ORDINARY_SHARE.fullmatch(isin):
+            company = companies.with_isin(isin, listed) or companies.named(title, listed)
+        if not company:
+            left_out.append(title)
+            continue
+        held[company.symbol] = holdings.add(held.get(company.symbol), holding)
+        steps.append(partial(report.add_stock, data, company.symbol, company.name))
+    if not held:
+        raise Mistake(f"There are no shares of NSE companies in {name}. If you've sold them all, "
+                      "empty the boxes for your shares on each stock's page.")
+    return [*steps, partial(holdings.save_broker, data, broker, held, left_out, date.today())]
+
+
+def _listed(data, tracked):
+    """Every companies.Company, with those you track that aren't in the list."""
+    listed = companies.read(data)
+    known = {company.symbol for company in listed}
+    return listed + [companies.Company(stock.symbol, stock.name) for stock in tracked if stock.symbol not in known]
 
 
 def _stock_called(company, data, name):
-    """The report.Stock with this company's name. You may track some that aren't in the list of companies."""
+    """The report.Stock with this company's name."""
     tracked = {stock.symbol: stock for stock in report.read_stocks(data)}
-    listed = companies.read(data)
-    known = {item.symbol for item in listed}
-    listed += [companies.Company(stock.symbol, stock.name) for stock in tracked.values() if stock.symbol not in known]
-    found = companies.named(company, listed)
+    found = companies.named(company, _listed(data, tracked.values()))
     if not found:
         raise Mistake(f"It isn't clear which NSE stock {name} is for. The company in it is {company}. "
                       "Add that stock by its name first, then upload the file on its own page.")
@@ -87,6 +125,5 @@ def _nse_name(name, content):
         except (AttributeError, LookupError, TypeError, ValueError, csv.Error):
             usable = None
     if not usable:
-        raise Mistake(f"{name} isn't one of the NSE files this can use. "
-                      "Upload it unchanged, with the name NSE gave it.")
+        raise _unusable(name)
     return new_name

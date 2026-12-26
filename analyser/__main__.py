@@ -4,7 +4,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from . import forum, news, report
+from . import forum, holdings, news, report
 
 DEFAULT_DATA = Path(__file__).resolve().parent.parent / "data"
 
@@ -59,12 +59,18 @@ def format_opinions(thread):
     return lines
 
 
-def format_report(result, found, thread):
-    """`result` is a report.Report, `found` what news.find returned for it, and `thread` what forum.find did."""
+def format_report(result, found, thread, held):
+    """`result` is a report.Report, `found` what news.find returned for it, and `thread` what forum.find did.
+
+    `held` comes from holdings.owned.
+    """
     lines = [f"{result.symbol}: {result.name}", *(f"  {line}" for line in result.message)]
+    if result.symbol in held:
+        lines.append(f"  {holdings.describe(held[result.symbol], result)}")
     if result.business != "Not rated":
         lines.append(f"  Business: {result.business.upper()}   Price: {(result.price or 'unknown').upper()}")
-        lines.append(f"  If you own it: {result.own}   If you're watching: {result.watch}")
+        lines.append("  " + "   ".join(f"{label}: {getattr(result, call)}"
+                                       for label, call in holdings.calls(result.symbol, held)))
     if result.held_back:
         lines.append(f"  {result.held_back}")
     if result.serious_news:
@@ -94,10 +100,14 @@ def main():
     if outcome.index_day:
         print(f"Sector figures: NSE file of {outcome.index_day:%d %b %Y}.")
     print("\n".join([*outcome.warnings, *outcome.failed]) + "\n")
+    held = holdings.owned(holdings.read(args.data))
+    if held:
+        latest = {result.symbol: result for result in outcome.reports}
+        print(f"Stocks you own\n  {holdings.summary(held, latest)}\n")
     saved_news = news.read_saved(args.data / "news", today)
     for result in outcome.reports:
         print(format_report(result, news.find(result.symbol, result.name, saved_news, today),
-                            forum.find(args.data / "forum", result.symbol)) + "\n")
+                            forum.find(args.data / "forum", result.symbol), held) + "\n")
     return 0
 
 

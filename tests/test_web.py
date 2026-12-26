@@ -4,12 +4,13 @@ import io
 import json
 import unittest
 import zipfile
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
-from analyser import companies, daily, forum, news, report, web
+from analyser import companies, daily, forum, holdings, news, report, web
 
-from .test_analyser import EXPORT, TODAY, NseFilesTest, make_bank, make_company, write_export
+from .test_analyser import EXPORT, TODAY, NseFilesTest, make_bank, make_company, write_export, write_workbook
 
 
 class Clock(date):
@@ -32,8 +33,9 @@ class WebTest(NseFilesTest):
     def setUp(self):
         super().setUp()
         listed = self.folder / "companies.csv"
-        listed.write_text(f"# Made on {TODAY}\nsymbol,name,former\nHDFCBANK,HDFC Bank Limited,\n"
-                          "HDFCLIFE,HDFC Life Insurance Company Limited,\nETERNAL,Eternal Limited,Zomato Limited\n")
+        listed.write_text(f"# Made on {TODAY}\nsymbol,name,former,isin\nHDFCBANK,HDFC Bank Limited,,INE040A01034\n"
+                          "HDFCLIFE,HDFC Life Insurance Company Limited,,INE795G01014\n"
+                          "ETERNAL,Eternal Limited,Zomato Limited,INE758T01015\n")
         offline = [patch.object(module, "_fetch", side_effect=OSError("offline"))
                    for module in (news, forum, companies)]
         for patcher in (*offline, patch.object(companies, "SHIPPED", listed),
@@ -222,12 +224,67 @@ class WebTest(NseFilesTest):
         self.assertEqual(saved, [("HDFCBANK", "HDFC Bank Limited", good["1.xlsx"]),
                                  ("NEWCO", "New & Co Limited", good["2.xlsx"])])
 
+    def test_a_brokers_file_adds_the_stocks_you_own(self):
+        """A split gives a share a new ISIN, and a bond's is like the one of its company's shares."""
+        workbook = io.BytesIO()
+        write_workbook(workbook, {"Holdings": {
+            12: ["Stock Name", "ISIN", "Quantity", "Average buy price", "Buy value", "Closing price"],
+            13: ["ZOMATO LTD", "INE758T01015", 1000, 300, 300000, 270],
+            14: ["GOLD FUND", "INF204KB17I5", 10, 50, 500, 60],
+            15: ["HDFC BANK LTD", "INE040A01026", 400, 1500, 600000, 1650],
+            16: ["HDFC BANK 8% 2030", "INE040A08377", 1, 1000, 1000, 1010]}})
+        self.add("DEMO", "Demo & Co")
+        files = {"groww.xlsx": workbook.getvalue()}
+        status, page = self.request("POST", "/upload", files=files | {"groww (1).xlsx": workbook.getvalue()})
+        self.assertEqual(status, 400)
+        self.assertIn("groww.xlsx and groww (1).xlsx are both from Groww.", page)
+        self.assertEqual(self.request("POST", "/upload", files=files), (303, "/?checking"))
+        owned, watched = self.page("/").split("Stocks you're watching")
+        self.assertLess(owned.index("HDFC Bank Limited"), owned.index("Eternal Limited"))
+        self.assertIn("Demo & Co", watched)
+        for text in ("They're worth \u20b99,30,000 in all, which is \u20b930,000 (3%) more than you paid.",
+                     "400 shares at \u20b91,650.00 in your broker's file", "Up \u20b960,000 (10%)", "71%",
+                     "Down \u20b930,000 (10%)", "29%", "GOLD FUND, HDFC BANK 8% 2030."):
+            self.assertIn(text, owned)
+
+    def test_your_shares_decide_which_call_you_see(self):
+        self.add("DEMO", "Demo & Co")
+        folder = self.data / "results" / "DEMO"
+        folder.mkdir(parents=True)
+        result = report.Report(
+            "DEMO", "Demo & Co", "2026-12-22", 110, "2026-12-22", business="Strong", own="Hold", watch="Wait")
+        (folder / "2026-12-22.json").write_text(json.dumps(vars(result)))
+        both, own, watch = "<dt>If you own it</dt>", "<dt>You own it</dt>", "<dt>If you're watching</dt>"
+        self.assertIn(both, self.page("/stock/DEMO"))
+        for shares, average, expected in (("", "100", "the number of shares has to be more than 0"),
+                                          ("-2", "", "the number of shares has to be more than 0"),
+                                          ("10", "lots", "the average price has to be more than 0")):
+            with self.subTest(shares=shares, average=average):
+                status, page = self.request("POST", "/stock/DEMO/holding", {"shares": shares, "average": average})
+                self.assertEqual(status, 400)
+                self.assertIn(expected, page)
+                self.assertIn(f'value="{average}"', page)
+
+        answer = self.request("POST", "/stock/DEMO/holding", {"shares": "10", "average": "100"})
+        self.assertEqual(answer, (303, "/stock/DEMO"))
+        page = self.page("/stock/DEMO")
+        for text in (own, "You own 10 shares, bought at \u20b9100.00 on average. At \u20b9110.00 on 22 Dec, that's "
+                          "worth \u20b91,100, which is \u20b9100 (10%) more than you paid."):
+            self.assertIn(text, page)
+        self.assertNotIn(watch, page)
+        (folder / "2026-12-23.json").write_text(json.dumps(vars(replace(result, day="2026-12-23", close=55))))
+        for target in ("/", "/stock/DEMO"):
+            self.assertIn("The price was \u20b9110.00 when you typed them and is \u20b955.00 now, so enter your shares "
+                          "again in case there was a bonus or a split.", self.page(target))
+        self.request("POST", "/stock/DEMO/remove")
+        self.assertEqual(holdings.owned(holdings.read(self.data)), {})
+
     def test_nothing_is_saved_if_one_file_is_wrong(self):
         good = {"ind_nifty500list (1).csv": b"Company Name,Industry,Symbol\nDemo & Co Ltd.,Power,DEMO\n"}
         wrong = "\u0915\u0902\u092a\u0928\u0940.csv"  # a Hindi name
         status, page = self.request("POST", "/settings/files", files=good | {wrong: b"Date,Close\n1 Jan,100\n"})
         self.assertEqual(status, 400)
-        self.assertIn(f"{wrong} isn't one of the NSE files", html.unescape(page))
+        self.assertIn(f"{wrong} isn't a file this can use", html.unescape(page))
         self.assertEqual(list(self.data.iterdir()), [])
         self.assertEqual(self.request("POST", "/settings/files", files=good), (303, "/settings?saved"))
         self.assertTrue((self.data / "nse" / "ind_nifty500list.csv").exists())
@@ -235,13 +292,21 @@ class WebTest(NseFilesTest):
     def test_shows_what_changed_and_keeps_past_results(self):
         self.add("DEMO", "Demo & Co")
         buy = report.Report("DEMO", "Demo & Co", "2026-12-22", own="Hold", watch="Buy")
-        wait = report.Report("DEMO", "Demo & Co", "2026-12-23", own="Hold", watch="Wait", flags=[["Fraud", ""]])
+        wait = report.Report("DEMO", "Demo & Co", "2026-12-23", own="Sell", watch="Wait", flags=[["Fraud", ""]])
         folder = self.data / "results" / "DEMO"
         folder.mkdir(parents=True)
         for result in (buy, wait):
             (folder / f"{result.day}.json").write_text(json.dumps(vars(result)))
-        self.assertEqual([text for _, text in report.changes(self.data, TODAY)],
-                         ["if you are watching, \u201cBuy\u201d is now \u201cWait\u201d", "new red flag, Fraud"])
+        for owned, expected in (
+                (None, ["if you own it, \u201cHold\u201d is now \u201cSell\u201d",
+                        "if you're watching, \u201cBuy\u201d is now \u201cWait\u201d"]),
+                ("OTHER", ["\u201cBuy\u201d is now \u201cWait\u201d"]),
+                ("DEMO", ["\u201cHold\u201d is now \u201cSell\u201d"])):
+            with self.subTest(owned=owned):
+                if owned:
+                    holdings.save_typed(self.data, owned, "1", "", TODAY)
+                self.assertEqual([text for _, text in report.changes(self.data, TODAY)],
+                                 [*expected, "new red flag, Fraud"])
         self.assertEqual(report.changes(self.data, TODAY + timedelta(days=1)), [])
         self.assertIn("This is a past result.", self.page("/stock/DEMO?day=2026-12-22"))
         self.assertEqual(self.request("GET", "/stock/DEMO?day=../../last_check")[0], 404)
