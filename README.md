@@ -139,6 +139,8 @@ Three more rows only add information. They never change the call:
 - **Next results**: when they're due, which is when to get a new Screener export.
 - **Growth needed**: how fast profit has to grow for today's price to return 12% a year over 10 years, dividends included, next to how fast it has grown so far. 12% is about what Nifty 50 index funds have returned since 2013. It assumes the P/E ends up at 20, or at the stock's 5-year median if that's lower, and that the last four quarters' profit was normal. So don't rely on it after a one-off gain or loss, or for businesses whose profits swing a lot, such as metals.
 
+**The charts** show up to 10 years of revenue, profit and share price, so you can see whether the business kept growing while the price fell. For a bank they show profit and book value per share instead of revenue and profit, because a merger makes its totals jump. "Latest" is the last four quarters, or the latest price. With an Alpha Vantage key you also see the weekly prices of the last year, drawn between the lowest and the highest one, so even a small fall can look big. They never change the call either.
+
 Cut-offs are at the top of `analyser\scorecard.py` and `analyser\dips.py`, and red-flag rules at the top of `analyser\redflags.py` and `analyser\news.py`. If a stock's news is missed or isn't about it, change the names in `analyser\names.py`.
 
 ## Dips

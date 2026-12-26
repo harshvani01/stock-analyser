@@ -122,7 +122,8 @@ class WebTest(NseFilesTest):
 
         with patch.object(report, "parse_export", parse):
             self.run_check()
-        self.assertIn("Based on Demo Ltd, results to 30 Sep 2026.", self.page("/stock/GOOD%26CO"))
+        for text in ("Based on Demo Ltd, results to 30 Sep 2026.", "<title>Latest: \u20b920.00 crore</title>"):
+            self.assertIn(text, self.page("/stock/GOOD%26CO"))
         self.assertIn("Couldn't read BAD.xlsx ('Sales' is missing)", self.page("/stock/BAD"))
         for text in ("There's no Screener export for it yet", "Resignation of Mr B as Chairman"):
             self.assertIn(text, self.page("/stock/DEMO"))
@@ -329,6 +330,18 @@ class WebTest(NseFilesTest):
         folder = self.data / "results" / symbol
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"{values['day']}.json").write_text(json.dumps(vars(report.Report(symbol, symbol.title(), **values))))
+
+    def test_charts_show_losses_and_leave_gaps(self):
+        self.save_result("DEMO", day="2026-12-22", close=95, close_day="2026-12-22", closes=[80, 100, 90],
+                         years=["Mar 2024", "Mar 2025", "Mar 2026", "Latest"],
+                         charts=[["Profit", "crore", [None, -50, None, 150]]])
+        page = self.page("/stock/DEMO")
+        for text in ('<rect x="1" y="75.0" width="8" height="25.0" class="loss">'
+                     '<title>Mar 2025: -\u20b950.00 crore</title></rect>',
+                     '<rect x="21" y="0.0" width="8" height="75.0"><title>Latest: \u20b9150 crore</title></rect>',
+                     '<tr><th>Mar 2026</th><td>\u2013</td></tr>',
+                     '10% below its highest', '<polyline points="0,100.0 1,0.0 2,50.0">'):
+            self.assertIn(text, page)
 
     def set_time(self, text):
         now = type("Now", (datetime,), {"now": classmethod(lambda cls: datetime.fromisoformat(text))})

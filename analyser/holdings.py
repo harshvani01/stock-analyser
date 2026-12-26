@@ -183,7 +183,7 @@ def worth(holding, result):
 
 def rupees(amount, digits=0):
     """\u20b91,23,456 for 123456."""
-    return f"\u20b9{_grouped(amount, digits)}"
+    return f"{'-' if round(amount, digits) < 0 else ''}\u20b9{_grouped(abs(amount), digits)}"
 
 
 def _grouped(amount, digits):

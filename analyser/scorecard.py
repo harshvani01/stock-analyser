@@ -74,13 +74,13 @@ def growth(company, years):
     return Area("Growth", rating, f"revenue {sales:+.0%}, profit {profit_text} a year over {years}y")
 
 
-def _net_worth(company, i):
+def book_value(company, i):
     equity, reserves = company.annual["Equity Share Capital"][i], company.annual["Reserves"][i]
     return None if equity is None or reserves is None else equity + reserves
 
 
 def _capital(company, i):
-    net_worth = _net_worth(company, i)
+    net_worth = book_value(company, i)
     return None if net_worth is None else net_worth + (company.annual["Borrowings"][i] or 0)
 
 
@@ -102,7 +102,7 @@ def returns(company, years):
 
 def debt(company):
     a = company.annual
-    equity = _net_worth(company, -1)
+    equity = book_value(company, -1)
     if equity is None:
         return Area("Debt", None, "not enough data")
     if equity <= 0:
@@ -166,7 +166,7 @@ def bank_returns(company, years):
     lower = min(latest, average)
     rating = STRONG if lower >= ROA_STRONG else WEAK if lower < ROA_WEAK else OK
     detail = f"return on assets {latest:.2%} latest, {average:.2%} average"
-    net_worth = (_net_worth(company, -2), _net_worth(company, -1))
+    net_worth = (book_value(company, -2), book_value(company, -1))
     if None not in net_worth and sum(net_worth) > 0:
         detail += f" (return on equity {2 * profit[-1] / sum(net_worth):.0%})"
     return Area("Returns", rating, detail)
@@ -246,12 +246,12 @@ def valuation(company, sector=None):
 
 def bank_valuation(company, sector=None):
     """Price-to-book on the latest annual balance sheet; bad-loan provisions swing a bank's P/E too much."""
-    net_worth = _net_worth(company, -1)
+    net_worth = book_value(company, -1)
     if net_worth is None or net_worth <= 0:
         return None, "no net worth to compare the price with"
     history = []
     for i in range(-min(5, len(company.years)), 0):
-        price, shares, worth = company.prices[i], company.shares[i], _net_worth(company, i)
+        price, shares, worth = company.prices[i], company.shares[i], book_value(company, i)
         if price and shares and worth and worth > 0:
             history.append(price * shares / worth)
     return _compare("P/B", company.market_cap / net_worth, 2, history, sector)

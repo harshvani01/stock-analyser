@@ -12,7 +12,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import NamedTuple
 
-from . import companies, dips, forum, holdings, market, news, prices, redflags, scorecard
+from . import charts, companies, dips, forum, holdings, market, news, prices, redflags, scorecard
 from .banks import read_banks
 from .files import save
 from .screener import parse_export
@@ -51,6 +51,9 @@ class Report:
     unchecked: list = field(default_factory=list)
     serious_news: bool = False
     notes: list = field(default_factory=list)
+    years: list = field(default_factory=list)  # this and `charts` come from charts.yearly
+    charts: list = field(default_factory=list)
+    closes: list = field(default_factory=list)  # the last year's weekly prices, adjusted for dividends, oldest first
 
 
 class Outcome(NamedTuple):
@@ -154,9 +157,13 @@ def compare(old, new, calls):
     return lines
 
 
+def _is_bank(name):
+    """Every bank on NSE has this word in its name and no other company does."""
+    return "bank" in name.lower().split()
+
+
 def is_unrated_bank(result):
-    """Goes by the name, because every bank on NSE has this word in its name and no other company does."""
-    return result.business == "Not rated" and "bank" in result.name.lower().split()
+    return result.business == "Not rated" and _is_bank(result.name)
 
 
 def needed(stock, result):
@@ -185,19 +192,21 @@ def _read_nse(folder, today):
     return industries, day, ratios, warnings
 
 
-def _rate(stock, today, industry, sector, bank, close):
-    """(Company or None, scorecard.Result)"""
+def _rate(stock, name, today, industry, sector, bank, close):
+    """(Company or None, scorecard.Result, what charts.yearly gives). `name` is its full one, if that's known."""
     if not stock.export:
         problem = "There's no Screener export for it yet"
     else:
         try:
             company = parse_export(stock.export)
-            return company, scorecard.rate(company, today, industry, sector, bank, close)
+            is_bank = bank is not None or _is_bank(name or company.name)
+            return (company, scorecard.rate(company, today, industry, sector, bank, close),
+                    charts.yearly(company, is_bank, close))
         except Exception as error:  # whatever is wrong with this file, the other stocks still need their check
             reason = f"{error} is missing" if isinstance(error, KeyError) else error
             problem = f"Couldn't read {stock.export.name} ({reason})"
     return None, scorecard.Result("Not rated", own="Not rated", watch="Not rated",
-                                  notes=[f"{problem}, so its fundamentals aren't rated."])
+                                  notes=[f"{problem}, so its fundamentals aren't rated."]), ([], [])
 
 
 def check_all(data, today):
@@ -233,7 +242,8 @@ def check_all(data, today):
         symbol, bank, industry = stock.symbol, banks.get(stock.symbol), known.get(stock.symbol)
         weeks = prices.read_stock(data / "prices", symbol, today)
         sector = market.sector_ratio(ratios, industry, is_bank=bank is not None)
-        company, result = _rate(stock, today, industry, sector, bank, weeks[-1].close if weeks else None)
+        company, result, (years, figures) = _rate(stock, names.get(symbol), today, industry, sector, bank,
+                                                  weeks[-1].close if weeks else None)
         name = names.get(symbol) or (company.name if company else stock.name) or symbol
         if industries and not industry and not bank:
             result.notes.append(f"{symbol} isn't in the Nifty 500, so there's no sector comparison. "
@@ -266,7 +276,8 @@ def check_all(data, today):
             flags=[[item.text, item.link] for item in check.flags],
             look=[[item.text, item.link] for item in check.look],
             checked=check.checked, unchecked=check.unchecked,
-            serious_news=serious_news, notes=result.notes)
+            serious_news=serious_news, notes=result.notes,
+            years=years, charts=figures, closes=[week.adjusted for week in dips.last_year(weeks)] if weeks else [])
         save(data / "results" / symbol / f"{today}.json", json.dumps(vars(report), ensure_ascii=False, indent=1))
         reports.append(report)
     failed += forum.update(data / "forum", {report.symbol: report.name for report in reports}, today)

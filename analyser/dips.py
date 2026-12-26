@@ -47,6 +47,12 @@ def _highest(weeks):
     return max(weeks, key=lambda week: week.adjusted)
 
 
+def last_year(weeks):
+    """The weeks of the last year, or [] if the price moved so much in one that it may have been a bonus or split."""
+    year = [week for week in weeks if week.day >= weeks[-1].day - timedelta(weeks=52)]
+    return [] if _odd(_moves(year)) else year
+
+
 def _below_highs(weeks, high):
     """How far the latest price is below `high`, its 3-month high, and below its one-year high if that's higher."""
     latest = weeks[-1]
@@ -54,9 +60,9 @@ def _below_highs(weeks, high):
     text = f"₹{latest.close:,.{digits}f} on {latest.day:%d %b} is "
     fall = percent_change(high.adjusted, latest.adjusted)
     text += f"{-fall}% below its 3-month high ({high.day:%d %b})" if fall else "at its 3-month high"
-    year = [week for week in weeks if week.day >= latest.day - timedelta(weeks=52)]
-    top = _highest(year)
-    if len(year) < len(weeks) and top.adjusted > high.adjusted and not _odd(_moves(year)):
+    year = last_year(weeks)
+    top = _highest(year) if year and len(year) < len(weeks) else high
+    if top.adjusted > high.adjusted:
         text += f" and {-percent_change(top.adjusted, latest.adjusted)}% below its one-year high ({top.day:%d %b})"
     return text
 

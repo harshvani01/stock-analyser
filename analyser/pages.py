@@ -10,7 +10,7 @@ from urllib.parse import quote, urlencode
 
 from . import companies, forum, holdings, mail, report
 from .daily import CHECK_HOUR
-from .scorecard import DEBT_STRONG, GROWTH_STRONG, ROCE_STRONG
+from .scorecard import DEBT_STRONG, GROWTH_STRONG, ROCE_STRONG, percent_change
 
 EMPTY = {"input", "link", "meta"}  # elements that have no closing tag
 GOOD = {"Strong", "Cheap", "Buy", "Hold, OK to add"}
@@ -415,9 +415,12 @@ def _result(result, found, opinions, calls):
         tag("p", result.held_back) if result.held_back else None,
         tag("p", "Some recent headlines sound serious. Read them before you act.") if result.serious_news else None,
         [tag("p", note, class_="notice") for note in result.notes],
-        [tag("h2", "Fundamentals and price" if result.areas else "Price"), tag("div", tag("table", tag("tbody", [
-            tag("tr", tag("th", name), tag("td", rating and _badge(rating)), tag("td", detail))
-            for name, rating, detail in details])), class_="wide")] if details else None,
+        [tag("h2", "Fundamentals and price" if result.areas or result.charts else "Price"),
+         _charts(result),
+         tag("div", tag("table", tag("tbody", [
+             tag("tr", tag("th", name), tag("td", rating and _badge(rating)), tag("td", detail))
+             for name, rating, detail in details])), class_="wide") if details else None,
+         _numbers(result)] if details or result.charts else None,
         tag("h2", "Red flags"),
         _linked(result.flags) if result.flags else
         tag("p", "None found so far, but the checks aren't complete." if result.unchecked else "None found."),
@@ -428,6 +431,58 @@ def _result(result, found, opinions, calls):
         tag("h2", "What was checked"),
         _list(result.checked) if result.checked else None,
         [tag("h3", "Not checked"), _list(result.unchecked)] if result.unchecked else None]
+
+
+def _charts(result):
+    figures = [_bars(result.years, *chart) for chart in result.charts]
+    if len(result.closes) > 1:
+        figures.append(_line(result.closes, _day(result.close_day)))
+    return tag("div", figures, class_="charts") if figures else None
+
+
+def _bars(years, title, unit, amounts):
+    """A bar for each year, from the first amount that's known to the last one."""
+    known = [(i, amount) for i, amount in enumerate(amounts) if amount is not None]
+    (first, _), (last, latest) = known[0], known[-1]
+    top, bottom = (pick(0, *(amount for _, amount in known)) for pick in (max, min))
+    scale = 100 / (top - bottom or 1)
+    zero, width = f"{top * scale:.1f}", 10 * (last - first + 1)
+    bars = [tag("rect", tag("title", f"{years[i]}: {_amount(amount, unit)}"), x=10 * (i - first) + 1,
+                y=f"{(top - max(0, amount)) * scale:.1f}", width=8, height=f"{abs(amount) * scale:.1f}",
+                class_="loss" if amount < 0 else None) for i, amount in known]
+    return _chart(title, _amount(latest, unit), width, [bars, tag("line", x1=0, x2=width, y1=zero, y2=zero)],
+                  years[first], years[last])
+
+
+def _line(closes, last_day):
+    """A line between the lowest and the highest price."""
+    low, high = min(closes), max(closes)
+    points = " ".join(f"{i},{100 * (high - close) / (high - low or 1):.1f}" for i, close in enumerate(closes))
+    fall = -percent_change(high, closes[-1])
+    return _chart("Weekly price", f"{fall}% below its highest" if fall else "at its highest", len(closes) - 1,
+                  tag("polyline", points=points), f"{len(closes) - 1} weeks ago", last_day)
+
+
+def _chart(title, latest, width, drawing, start, end):
+    return tag("figure", tag("figcaption", title, " ", tag("strong", latest)),
+               tag("svg", drawing, viewBox=f"0 0 {width} 100", preserveAspectRatio="none", aria_hidden="true"),
+               tag("p", tag("span", start), " ", tag("span", end)))
+
+
+def _amount(amount, unit=""):
+    return f"{holdings.rupees(amount, 0 if abs(amount) >= 100 else 2)} {unit}".strip()
+
+
+def _numbers(result):
+    if not result.charts:
+        return None
+    titles = [f"{title} ({unit})" if unit else title for title, unit, _ in result.charts]
+    lines = [tag("tr", tag("th", year), [tag("td", "\u2013" if amount is None else _amount(amount))
+                                         for amount in amounts])
+             for year, *amounts in zip(result.years, *(amounts for _, _, amounts in result.charts))]
+    return tag("details", tag("summary", "The numbers behind the charts"),
+               tag("p", "\u201cLatest\u201d is the last four quarters, or the latest price."),
+               _table(("Year to", *titles), lines[::-1]))
 
 
 def _news(found):

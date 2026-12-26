@@ -14,7 +14,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from analyser import __main__ as command
-from analyser import companies, dips, forum, holdings, names, news, prices, redflags, report
+from analyser import charts, companies, dips, forum, holdings, names, news, prices, redflags, report
 from analyser.banks import BankFigures, read_banks
 from analyser.market import index_ratios, sector_ratio
 from analyser.scorecard import Result, hold_back, latest_due_quarter, rate
@@ -187,6 +187,37 @@ class BankTest(unittest.TestCase):
             with self.subTest(quarter_end):
                 result = rate(make_bank(), TODAY, bank=BankFigures(quarter_end, 1.2, 0.4, 17))
                 self.assertEqual((result.own, result.watch), ("No call", "No call"))
+
+
+class ChartsTest(unittest.TestCase):
+    def last_two(self, company, close, is_bank=False):
+        labels, figures = charts.yearly(company, is_bank, close)
+        self.assertEqual(labels[-2:], ["Mar 2026", "Latest"])
+        return {title: amounts[-2:] for title, _, amounts in figures}
+
+    def test_last_bar_is_left_out_when_it_would_mislead(self):
+        cases = {
+            "all known": ({}, 90, [20.1, 20], [402, 90]),
+            "a crash or a bonus since the export": ({}, 50, [20.1, 20], [402, None]),
+            "half-yearly results": ({"quarters": [date(2025, 3, 31), date(2025, 9, 30), date(2026, 3, 31),
+                                                  date(2026, 9, 30)]}, 90, [20.1, None], [402, 90]),
+            "quarters older than the last year": ({"quarters": [date(2025, 3, 31), date(2025, 6, 30), date(2025, 9, 30),
+                                                                date(2025, 12, 31)]}, 90, [20.1, None], [402, 90]),
+        }
+        for name, (changes, close, profit, price) in cases.items():
+            with self.subTest(name):
+                figures = self.last_two(make_company(price=100, **changes), close)
+                self.assertEqual(figures, {"Revenue": [201, None], "Profit": profit, "Share price": price})
+
+    def test_a_company_too_new_for_a_full_year_has_none(self):
+        new = make_company(years=[], prices=[], shares=[], annual=dict.fromkeys(make_company().annual, []))
+        self.assertEqual(charts.yearly(new, is_bank=False), (["Latest"], []))
+
+    def test_a_banks_merger_does_not_look_like_growth(self):
+        _, figures = charts.yearly(replace(make_bank(), price=150), is_bank=True)
+        self.assertEqual(figures, [["Profit per share", "", [10, 10.8, 11.7, 12.6, 13.6, 14.7, 1]],  # 5 a quarter
+                                   ["Book value per share", "", [50, 55, 60, 65, 70, 75, None]],
+                                   ["Share price", "", [100, 110, 120, 130, 140, 150, 150]]])
 
 
 class FolderTest(unittest.TestCase):
@@ -899,6 +930,15 @@ class CommandTest(NseFilesTest):
                 output = self.run_command()
                 for text in expected:
                     self.assertIn(text, output)
+
+    def test_weekly_prices_are_kept_for_a_chart_unless_there_may_have_been_a_bonus(self):
+        (self.data / "alphavantage_key.txt").write_text("MYKEY\n")
+        for latest, expected in ((90,), [100] * 52 + [90]), ((50,) * 6, []):
+            with self.subTest(latest), patch.object(prices, "_fetch") as fetch:
+                shutil.rmtree(self.data / "prices", ignore_errors=True)
+                fetch.side_effect = [stock_reply(*latest), fund_reply()]
+                self.run_command()
+                self.assertEqual(report.latest(self.data, "DEMO").closes, expected)
 
     def test_news_can_warn_but_only_a_regulator_can_lower_the_call(self):
         self.save_filings()
