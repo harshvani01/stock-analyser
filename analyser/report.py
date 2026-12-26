@@ -205,7 +205,10 @@ def check_all(data, today):
     stocks = read_stocks(data)
     industries, index_day, ratios, warnings = _read_nse(data / "nse", today)
     companies.update(data, today)
-    names = {company.symbol: company.name for company in companies.read(data)}
+    listed = companies.read(data)
+    names = {company.symbol: company.name for company in listed}
+    # NSE's list has only 500 companies and may not be saved, but financial ones always need to be recognised.
+    known = {company.symbol: "Financial Services" for company in listed if company.financial} | industries
     filings, pledges, skipped = redflags.read_saved(data / "nse")
     warnings += skipped
     try:
@@ -214,7 +217,7 @@ def check_all(data, today):
         banks = {}
         warnings.append(f"Couldn't read the bank figures ({error}), so banks aren't rated.")
 
-    funds = {stock.symbol: market.index_funds(industries.get(stock.symbol), stock.symbol in banks) for stock in stocks}
+    funds = {stock.symbol: market.index_funds(known.get(stock.symbol), stock.symbol in banks) for stock in stocks}
     key, failed = prices.read_key(data / "alphavantage_key.txt"), []
     if key:
         codes = {code for group in funds.values() for code in group.values()}
@@ -227,7 +230,7 @@ def check_all(data, today):
 
     reports = []
     for stock in stocks:
-        symbol, bank, industry = stock.symbol, banks.get(stock.symbol), industries.get(stock.symbol)
+        symbol, bank, industry = stock.symbol, banks.get(stock.symbol), known.get(stock.symbol)
         weeks = prices.read_stock(data / "prices", symbol, today)
         sector = market.sector_ratio(ratios, industry, is_bank=bank is not None)
         company, result = _rate(stock, today, industry, sector, bank, weeks[-1].close if weeks else None)

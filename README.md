@@ -102,7 +102,7 @@ After the check at 8:00, this sends you one email with what's new since the last
 
 A bank shows "Not rated" until you've added both its Screener export and its latest ratios. Copy the ratios from its quarterly results release into **Bank figures** on its page. `Q2FY27` is July to September 2026. The capital ratio is the total capital adequacy ratio.
 
-A company counts as a bank only once its ratios are saved. Other financial companies, such as NBFCs and insurers, show "Not rated".
+A company counts as a bank only once its ratios are saved. Other financial companies, such as NBFCs, insurers, brokers and payment companies, show "Not rated".
 
 ## How a call is made
 

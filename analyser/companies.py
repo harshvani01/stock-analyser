@@ -53,6 +53,7 @@ class Company(NamedTuple):
     former: tuple = ()  # old symbols and names
     isin: str = ""
     sector: str = ""  # only the largest companies have one
+    financial: str = ""  # "yes" for a bank, another lender, an insurer, a broker, a fund house and so on
 
 
 def read(folder):
@@ -73,7 +74,7 @@ def _load(path):
     with path.open(encoding="utf-8", newline="") as f:
         day = date.fromisoformat(next(f, "").split()[-1])
         return day, [Company(row["symbol"], row["name"], tuple(filter(None, row["former"].split("; "))), row["isin"],
-                             row["sector"]) for row in csv.DictReader(f, restval="")]
+                             row["sector"], row["financial"]) for row in csv.DictReader(f, restval="")]
 
 
 def update(folder, today):
@@ -129,7 +130,7 @@ def parse(files):
         if row["name"] in RENAMED:
             former[row["symbol"]].append(row["name"])
     return [Company(row["symbol"], RENAMED.get(row["name"], row["name"]), tuple(dict.fromkeys(former[row["symbol"]])),
-                    row["isin"], _sector(row)) for row in listed]
+                    row["isin"], _sector(row), "yes" if row["sector"] == "Financials" else "") for row in listed]
 
 
 def _sector(row):

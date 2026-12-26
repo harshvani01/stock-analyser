@@ -775,16 +775,16 @@ class CompanyTest(FolderTest):
             ("ZOMATO.NS", "Zomato Limited", "INE758T01015", "", "True", "", ""),
             ("GONE.NS", "Gone Limited", "INE002A01018", "", "True", "", "")])
         self.assertEqual(companies.parse([text.getvalue().encode()]), [
-            ("ETERNAL", "Eternal Limited", ("ZOMATO", "Zomato Limited"), "INE758T01015", "Communication Services"),
-            ("BIG", "Big Bank Limited", (), "INE003A01016", "Banks"),
-            ("ESCORTS", "Escorts Kubota Limited", ("Escorts Limited",), "INE042A01014", ""),  # its old name's there
-            ("SMALL", "Small Limited", (), "INE001A01011", "")])
+            ("ETERNAL", "Eternal Limited", ("ZOMATO", "Zomato Limited"), "INE758T01015", "Communication Services", ""),
+            ("BIG", "Big Bank Limited", (), "INE003A01016", "Banks", "yes"),
+            ("ESCORTS", "Escorts Kubota Limited", ("Escorts Limited",), "INE042A01014", "", ""),  # its old name's there
+            ("SMALL", "Small Limited", (), "INE001A01011", "", "yes")])
 
     def test_list_is_renewed_weekly_and_a_failure_keeps_the_old_one(self):
         shipped, saved = self.folder / "companies.csv", self.folder / "data" / "companies.csv"
         shipped.write_text(f"# Made on {TODAY - timedelta(days=7)}\n"
-                           "symbol,name,former,isin,sector\nOLD,Old Limited,,,\n")
-        files = [f"symbol,name,isin,market_cap,delisted\n{symbol}.NS,A Limited,INE001A01011,,False\n".encode()
+                           "symbol,name,former,isin,sector,financial\nOLD,Old Limited,,,,\n")
+        files = [f"symbol,name,isin,market_cap,delisted,sector\n{symbol}.NS,A Limited,INE001A01011,,False,\n".encode()
                  for symbol in ("NEW", "TOO")]
 
         def update(day, replies, fewest=2):

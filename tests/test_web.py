@@ -64,10 +64,10 @@ class WebTest(NseFilesTest):
     def setUp(self):
         super().setUp()
         listed = self.folder / "companies.csv"
-        listed.write_text(f"# Made on {TODAY}\nsymbol,name,former,isin,sector\n"
-                          "HDFCBANK,HDFC Bank Limited,,INE040A01034,Banks\n"
-                          "HDFCLIFE,HDFC Life Insurance Company Limited,,INE795G01014,Financials\n"
-                          "ETERNAL,Eternal Limited,Zomato Limited,INE758T01015,\n")
+        listed.write_text(f"# Made on {TODAY}\nsymbol,name,former,isin,sector,financial\n"
+                          "HDFCBANK,HDFC Bank Limited,,INE040A01034,Banks,yes\n"
+                          "HDFCLIFE,HDFC Life Insurance Company Limited,,INE795G01014,Financials,yes\n"
+                          "ETERNAL,Eternal Limited,Zomato Limited,INE758T01015,,\n")
         offline = [patch.object(module, "_fetch", side_effect=OSError("offline"))
                    for module in (news, forum, companies)]
         for patcher in (*offline, patch.object(companies, "SHIPPED", listed),
@@ -131,7 +131,7 @@ class WebTest(NseFilesTest):
         self.assertEqual(home.count("Not rated"), 2)
 
     def test_says_what_an_unrated_stock_needs(self):
-        """A bank needs two things, and its page asks for both at once."""
+        """A bank needs two things, and its page asks for both at once. An insurer's figures look like any company's."""
         for symbol in ("HDFCBANK", "HDFCLIFE"):
             self.add(symbol, "")
         self.run_check()
@@ -146,7 +146,8 @@ class WebTest(NseFilesTest):
         write_export(export, EXPORT)
         for symbol in ("HDFCBANK", "HDFCLIFE"):
             self.request("POST", f"/stock/{symbol}/files", files={"Demo.xlsx": export.getvalue()})
-        with patch.object(report, "parse_export", return_value=make_bank(Interest=[100] * 6)):
+        with patch.object(report, "parse_export", side_effect=lambda path: (
+                make_bank(Interest=[100] * 6) if path.stem == "HDFCBANK" else make_company())):
             self.run_check()
             home = self.page("/")
             self.assertIn('<a href="/stock/HDFCBANK">Add its bank figures</a> to rate it.', home)
