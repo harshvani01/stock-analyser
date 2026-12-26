@@ -116,6 +116,14 @@ class Site:
                     return f"/add?{urlencode({'company': typed['company']})}"
                 report.add_stock(self.data, company.symbol, company.name)
                 place = f"{pages.stock_url(company.symbol)}?checking"
+            case ["find"]:
+                ticked = [company for company in companies.read(self.data)
+                          if company.sector and company.symbol in typed]
+                if not ticked:
+                    raise Mistake("Tick the companies you want to follow first.")
+                for company in ticked:
+                    report.add_stock(self.data, company.symbol, company.name)
+                place = "/?checking"
             case ["upload"]:
                 uploads.save_all(self.data, files)
                 place = "/?checking"
@@ -182,6 +190,9 @@ class Site:
                 return pages.choices(text, found, listed, problem, typed)
             case ["" | "add" | "upload" | "check"]:
                 return self._home(problem, typed)
+            case ["find"]:
+                tracked = {stock.symbol for stock in report.read_stocks(self.data)}
+                return pages.find(companies.read(self.data), tracked, problem)
             case ["stock", symbol] | ["stock", symbol, "files" | "bank" | "thread" | "holding" | "remove"]:
                 return self._stock(symbol.upper(), query.get("day", [None])[0], problem, typed)
             case ["settings"] | ["settings", "key" | "files" | "email" | "stop"]:

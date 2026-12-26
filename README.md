@@ -36,7 +36,7 @@ It then keeps everything in `data\`, which git ignores, so your key and Screener
 
 ## Use
 
-1. Type a company's name or NSE symbol, then pick a suggestion or press **Add**. If several fit, it asks [which one you mean](#finding-a-company). [News](#news) from RBI, SEBI and BusinessLine and [what investors say](#what-investors-say) work straight away.
+1. Type a company's name or NSE symbol, then pick a suggestion or press **Add**. If several fit, it asks [which one you mean](#finding-a-company). For ideas, see [Find stocks](#finding-stocks). [News](#news) from RBI, SEBI and BusinessLine and [what investors say](#what-investors-say) work straight away.
 2. Upload its Screener export, the first file below. Until you do, the stock shows "Not rated". To add many stocks at once, skip step 1 and upload all their exports on the home page, because each file says which company it's for.
 3. For a bank, also type in its [latest ratios](#banks).
 4. For daily prices and the [dip check](#dips), get a free [Alpha Vantage key](https://www.alphavantage.co/support/#api-key) and save it in **Settings**.
@@ -63,8 +63,17 @@ Your stocks are checked whenever you add something, and every morning at 8:00, w
 You don't need the exact name. Small spelling mistakes, old names and well-known brands work too: "asain paints" finds Asian Paints, "zomato" finds Eternal and "royal enfield" finds Eicher Motors. If it isn't clear which company you mean, it shows the closest ones to pick from. "hdfc", for example, could be HDFC Bank, HDFC Life or HDFC AMC.
 
 - It only knows companies listed on NSE, and a new one may be missing at first. You can add that by hand on the page that says it wasn't found.
-- The names come from [FinanceDatabase](https://github.com/JerBouma/FinanceDatabase), under the MIT licence. A copy comes with the program, and it downloads a newer one every week.
+- The names and sectors come from [FinanceDatabase](https://github.com/JerBouma/FinanceDatabase), under the MIT licence. A copy comes with the program, and it downloads a newer one every week.
 - FinanceDatabase often keeps a company's old name after it changes. RBI and SEBI announcements are matched by the full name, so if a stock shows an old one, add the new one to `RENAMED` in `analyser\companies.py`. Missing brands go in `ALIASES` in `analyser\names.py`.
+
+## Finding stocks
+
+**Find stocks**, at the top of every page, has two ways to start:
+
+- **Strong companies** has links to three searches on Screener: all strong companies, the ones whose price has dropped more than 20% from its highest in a year, and the ones with a lower P/E than usual. Sign in there, export the companies you like, and upload the files together. The program doesn't read Screener by itself.
+- **Large companies** lists about 120 of them by sector. Tick the ones you want to follow. Each needs its Screener export to be rated.
+
+The searches use the same cut-offs as the [ratings](#how-a-call-is-made) for growth, return on capital and debt, but have no test for cash, so a company in them isn't always rated Strong. They leave out companies worth less than ₹5,000 crore, and banks. To change them, edit `STRONG_ONES` in `analyser\pages.py`.
 
 ## Stocks you own
 

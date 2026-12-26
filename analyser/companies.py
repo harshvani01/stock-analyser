@@ -25,6 +25,7 @@ MAX_AGE = timedelta(days=7)
 FEWEST = 2000  # if there are fewer companies, something is wrong with the download
 ORDINARY_SHARE = re.compile(r"INE.{4}01.{3}")  # an ISIN like this. Funds, trusts and rights have others
 SIZES = ("Mega Cap", "Large Cap", "Mid Cap", "Small Cap", "Micro Cap", "Nano Cap")
+LARGEST = SIZES[:2]
 ERRORS = (OSError, HTTPException, LookupError, ValueError, csv.Error)
 
 # Companies the source still has under an old name -> the name in NSE's Nifty 500 list.
@@ -51,6 +52,7 @@ class Company(NamedTuple):
     name: str
     former: tuple = ()  # old symbols and names
     isin: str = ""
+    sector: str = ""  # only the largest companies have one
 
 
 def read(folder):
@@ -70,8 +72,8 @@ def _newest(folder):
 def _load(path):
     with path.open(encoding="utf-8", newline="") as f:
         day = date.fromisoformat(next(f, "").split()[-1])
-        return day, [Company(row["symbol"], row["name"], tuple(filter(None, row["former"].split("; "))), row["isin"])
-                     for row in csv.DictReader(f, restval="")]
+        return day, [Company(row["symbol"], row["name"], tuple(filter(None, row["former"].split("; "))), row["isin"],
+                             row["sector"]) for row in csv.DictReader(f, restval="")]
 
 
 def update(folder, today):
@@ -127,7 +129,14 @@ def parse(files):
         if row["name"] in RENAMED:
             former[row["symbol"]].append(row["name"])
     return [Company(row["symbol"], RENAMED.get(row["name"], row["name"]), tuple(dict.fromkeys(former[row["symbol"]])),
-                    row["isin"]) for row in listed]
+                    row["isin"], _sector(row)) for row in listed]
+
+
+def _sector(row):
+    """Banks are on their own, because no other lender can be rated yet."""
+    if row["market_cap"] not in LARGEST:
+        return ""
+    return "Banks" if row["industry"] == "Banks" else row["sector"]
 
 
 def _words(text):

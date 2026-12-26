@@ -64,9 +64,10 @@ class WebTest(NseFilesTest):
     def setUp(self):
         super().setUp()
         listed = self.folder / "companies.csv"
-        listed.write_text(f"# Made on {TODAY}\nsymbol,name,former,isin\nHDFCBANK,HDFC Bank Limited,,INE040A01034\n"
-                          "HDFCLIFE,HDFC Life Insurance Company Limited,,INE795G01014\n"
-                          "ETERNAL,Eternal Limited,Zomato Limited,INE758T01015\n")
+        listed.write_text(f"# Made on {TODAY}\nsymbol,name,former,isin,sector\n"
+                          "HDFCBANK,HDFC Bank Limited,,INE040A01034,Banks\n"
+                          "HDFCLIFE,HDFC Life Insurance Company Limited,,INE795G01014,Financials\n"
+                          "ETERNAL,Eternal Limited,Zomato Limited,INE758T01015,\n")
         offline = [patch.object(module, "_fetch", side_effect=OSError("offline"))
                    for module in (news, forum, companies)]
         for patcher in (*offline, patch.object(companies, "SHIPPED", listed),
@@ -226,6 +227,19 @@ class WebTest(NseFilesTest):
                 self.assertEqual(answer[0], status)
                 self.assertIn(expected, html.unescape(answer[1]))
         self.assertEqual([stock.name for stock in report.read_stocks(self.data)], ["HDFC Bank Limited", "New Co"])
+
+    def test_large_companies_can_be_picked_from_a_list(self):
+        self.add("HDFCLIFE", "")
+        status, page = self.request("POST", "/find")
+        self.assertEqual(status, 400)
+        for text in ("Tick the companies you want to follow first.", "Sales+growth+5Years+%3E+12+AND",
+                     '<legend>Banks</legend><div class="ticks"><label><input type="checkbox" name="HDFCBANK">'):
+            self.assertIn(text, page)
+        self.assertNotIn("Eternal", page)
+        self.assertEqual(self.request("POST", "/find", {"HDFCBANK": "on", "ETERNAL": "on"}), (303, "/?checking"))
+        self.assertEqual([stock.name for stock in report.read_stocks(self.data)],
+                         ["HDFC Bank Limited", "HDFC Life Insurance Company Limited"])
+        self.assertIn('name="HDFCBANK" checked="" disabled="">', self.page("/find"))
 
     def test_the_full_name_replaces_a_short_one(self):
         """News about a company is found by its name, so "HDFC" isn't good enough."""

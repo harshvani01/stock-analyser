@@ -51,10 +51,15 @@ header {
   border-bottom: 1px solid var(--line);
 }
 
-header a:first-child {
+header > a {
   color: var(--text);
   font-weight: 600;
   text-decoration: none;
+}
+
+nav {
+  display: flex;
+  gap: 1.25rem;
 }
 
 footer {
@@ -270,6 +275,42 @@ input {
   color: inherit;
   font: inherit;
   font-weight: 400;
+}
+
+fieldset {
+  margin: 0 0 1.25rem;
+  padding: 0;
+  border: 0;
+}
+
+legend {
+  padding: 0;
+  font-weight: 600;
+}
+
+.ticks {
+  columns: 15rem;
+}
+
+.ticks label {
+  display: flex;
+  gap: 0.5rem;
+  max-width: none;
+  margin: 0;
+  padding: 0.2rem 0;
+  font-weight: 400;
+  break-inside: avoid;
+}
+
+.ticks input {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin: 0.25rem 0 0;
+}
+
+.ticks small {
+  display: inline;
 }
 
 button {

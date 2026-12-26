@@ -2,12 +2,15 @@
 
 `tag` escapes everything except Html, so text from headlines, files and forms can't add markup of its own.
 """
+import re
+from collections import defaultdict
 from datetime import date, datetime
 from html import escape
 from urllib.parse import quote, urlencode
 
 from . import companies, forum, holdings, mail, report
 from .daily import CHECK_HOUR
+from .scorecard import DEBT_STRONG, GROWTH_STRONG, ROCE_STRONG
 
 EMPTY = {"input", "link", "meta"}  # elements that have no closing tag
 GOOD = {"Strong", "Cheap", "Buy", "Hold, OK to add"}
@@ -22,6 +25,30 @@ NIFTY_500 = "https://www.nse.in/static/products-services/indices-nifty500-index"
 PLEDGED_DATA = "https://www.nse.in/companies-listing/corporate-filings-pledged-data"
 ANNOUNCEMENTS = "https://www.nse.in/companies-listing/corporate-filings-announcements"
 APP_PASSWORDS = "https://myaccount.google.com/apppasswords"
+
+# What to search for on Screener: the scorecard's tests for a strong business, apart from the one for cash.
+WORTH = 5000  # crores of rupees; smaller companies are left out
+STRONG_ONES = (f"Market Capitalization > {WORTH}",
+               f"Sales growth 5Years > {100 * GROWTH_STRONG:.0f}",
+               f"Profit growth 5Years > {100 * GROWTH_STRONG:.0f}",
+               f"Average return on capital employed 5Years > {100 * ROCE_STRONG:.0f}",
+               f"Debt to equity < {DEBT_STRONG}")
+DROPPED = 20  # % below the highest price in a year
+
+# Plain names for FinanceDatabase's sectors.
+SECTORS = {
+    "Communication Services": "Telecom and internet",
+    "Consumer Discretionary": "Cars, shops and hotels",
+    "Consumer Staples": "Food and household goods",
+    "Energy": "Oil, gas and coal",
+    "Financials": "Other financial companies (these can't be rated yet)",
+    "Health Care": "Health care",
+    "Industrials": "Engineering and transport",
+    "Information Technology": "IT",
+    "Materials": "Metals, cement and chemicals",
+    "Real Estate": "Real estate",
+    "Utilities": "Power and gas",
+}
 
 
 class Html(str):
@@ -89,11 +116,12 @@ def _page(title, *parts, refresh=None):
                tag("title", f"{title} | Stock analyser"),
                tag("link", rel="stylesheet", href="/style.css"))
     body = tag("body",
-               tag("header", tag("a", "Stock analyser", href="/"), tag("a", "Settings", href="/settings")),
+               tag("header", tag("a", "Stock analyser", href="/"),
+                   tag("nav", tag("a", "Find stocks", href="/find"), tag("a", "Settings", href="/settings"))),
                tag("main", tag("h1", title), [part for part in parts if part]),
                tag("footer", "For your own research, not investment advice. Announcements are from RBI and SEBI, "
                              "headlines from BusinessLine, prices from Alpha Vantage and mfapi.in, what investors say "
-                             "from ValuePickr, and company names from FinanceDatabase."))
+                             "from ValuePickr, and company names and sectors from FinanceDatabase."))
     return "<!doctype html>\n" + tag("html", head, body, lang="en")
 
 
@@ -157,7 +185,8 @@ def home(rows, changes, stopped, listed, sources, last, busy, problem, typed):
         _problem(problem),
         rows and _status(last, busy),
         None if rows else tag("p", "You aren't tracking any stocks yet. Add the first one below, or upload your "
-                                   "broker's holdings file to add all the ones you own."),
+                                   "broker's holdings file to add all the ones you own. Not sure where to start? ",
+                              tag("a", "Find some strong companies", href="/find"), "."),
         owned and _owned(owned, held, sources),
         watched and [
             tag("h2", "Stocks you're watching") if owned else None,
@@ -279,6 +308,60 @@ def choices(text, found, listed, problem, typed):
                          name="name", value=typed.get("name"), autocomplete="off"),
                   button="Add"),
             open="" if problem or not found else None))
+
+
+def find(listed, tracked, problem):
+    """`listed` has every companies.Company, and `tracked` the symbols of your stocks."""
+    sectors = defaultdict(list)
+    for company in listed:
+        if company.sector:
+            sectors[SECTORS.get(company.sector, company.sector)].append(company)
+    return _page(
+        "Find stocks",
+        _problem(problem),
+        tag("section", tag("h2", "Strong companies"),
+            tag("p", f"These lists on Screener use tests like the ones here: sales and profit that grew more than "
+                     f"{GROWTH_STRONG:.0%} a year over 5 years, a return on capital above {ROCE_STRONG:.0%}, and "
+                     f"little debt. They leave out companies worth less than \u20b9{WORTH:,} crore."),
+            _list([
+                _screen("All of them"),
+                [_screen("The ones whose price has dropped", f"Down from 52w high > {DROPPED}"),
+                 f", by more than {DROPPED}% from its highest in the last year"],
+                [_screen("The ones that cost less than usual", "Price to Earning < Historical PE 5Years"),
+                 ", so their P/E is lower than it normally was in the last 5 years"]]),
+            tag("p", "Open one and sign in (a free account is enough). Then open each company you like, click ",
+                tag("b", "Export to Excel"), ", and upload all the files here together. The companies are added to "
+                "your stocks and rated."),
+            _form("/upload", _files_field(), button="Upload"),
+            tag("p", "A company can be in a list and still not be rated Strong here, for example because little of "
+                     "its profit arrives as cash. Banks aren't in the lists, because they run on borrowed money. "
+                     "Pick those below.", class_="muted")),
+        tag("section", tag("h2", "Large companies"),
+            tag("p", "Tick the ones you want to follow. You get their news and what investors say straight away, and "
+                     "prices for up to 25 stocks a day if your key is in Settings. To have one rated, add its "
+                     "Screener export on its page."),
+            _form("/find", [
+                tag("fieldset", tag("legend", sector), tag("div", [
+                    _tick_box(company, company.symbol in tracked)
+                    for company in sorted(sectors[sector], key=lambda company: _short_name(company).lower())],
+                    class_="ticks"))
+                for sector in sorted(sectors)], button="Add the ones you ticked")))
+
+
+def _screen(text, *more):
+    """A link to a search on Screener for strong companies that pass `more` tests too."""
+    query = {"sort": "", "order": "", "source": "", "query": " AND ".join((*STRONG_ONES, *more))}
+    return _outside(text, f"{SCREENER}/screen/raw/?{urlencode(query)}")
+
+
+def _tick_box(company, tracked):
+    added = "" if tracked else None
+    return tag("label", tag("input", type="checkbox", name=company.symbol, checked=added, disabled=added),
+               tag("span", _short_name(company), [" ", tag("small", "added")] if tracked else None))
+
+
+def _short_name(company):
+    return re.sub(r"^The | (Limited|Ltd\.?)$", "", company.name)
 
 
 def stock(symbol, item, result, found, thread, history, bank, sources, busy, problem, typed):
